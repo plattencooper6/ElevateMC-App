@@ -1,0 +1,379 @@
+"""Local-only Ollama client, silent auto-start, model pull progress and structured outputs.
+
+All inference requests go to config.OLLAMA_HOST (127.0.0.1). The only other network
+operation is an explicit, user-triggered Ollama engine download on Windows.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlparse
+
+import httpx
+from pydantic import BaseModel, Field, ValidationError
+
+from .. import config
+from ..runtime import hidden_process_kwargs
+
+log = logging.getLogger("elevate.ai")
+
+
+class AIUnavailable(Exception):
+    pass
+
+
+OFFLINE_MESSAGE = "Local AI is not running yet. Open Settings and choose Start Local AI."
+MODEL_MESSAGE = "The selected local model is not downloaded yet. Open Settings and choose Download."
+INSTALL_MESSAGE = "The Local AI engine is not installed yet. Open Settings and choose Install Local AI Engine."
+
+
+def ollama_exe() -> str | None:
+    found = shutil.which("ollama")
+    if found:
+        return found
+    if sys.platform.startswith("win"):
+        local = os.environ.get("LOCALAPPDATA")
+        if local:
+            exe = Path(local) / "Programs" / "Ollama" / "ollama.exe"
+            if exe.exists():
+                return str(exe)
+    return None
+
+
+def _assert_local(url: str) -> None:
+    host = urlparse(url).hostname
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise RuntimeError("Refusing non-local AI endpoint")
+
+
+def _probe(timeout: float = 1.2) -> bool:
+    _assert_local(config.OLLAMA_HOST)
+    try:
+        r = httpx.get(f"{config.OLLAMA_HOST}/api/tags", timeout=timeout)
+        r.raise_for_status()
+        return True
+    except Exception:
+        return False
+
+
+def _models() -> list[str]:
+    try:
+        r = httpx.get(f"{config.OLLAMA_HOST}/api/tags", timeout=2.0)
+        r.raise_for_status()
+        return [m.get("name") for m in r.json().get("models", [])]
+    except Exception:
+        return []
+
+
+def health() -> dict:
+    s = config.load_settings()
+    online = _probe()
+    models = _models() if online else []
+    installed = s["model"] in models or f"{s['model']}:latest" in models
+    if online:
+        message = "Local AI is ready." if installed else "Local AI is running. Download the selected model to ask questions."
+    else:
+        message = INSTALL_MESSAGE if not ollama_exe() else OFFLINE_MESSAGE
+    return {
+        "online": online,
+        "models": models,
+        "model": s["model"],
+        "model_installed": installed,
+        "engine_installed": bool(ollama_exe()),
+        "message": message,
+    }
+
+
+def ensure_running(wait_seconds: float = 10.0) -> dict:
+    """Start Ollama silently when it is installed but not running."""
+    if _probe():
+        return {"started": False, "online": True, "message": "Local AI is already running."}
+    exe = ollama_exe()
+    if not exe:
+        return {"started": False, "online": False, "engine_installed": False,
+                "message": INSTALL_MESSAGE}
+    try:
+        subprocess.Popen(
+            [exe, "serve"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            close_fds=True,
+            **hidden_process_kwargs(),
+        )
+    except OSError as e:
+        log.warning("could not start Ollama: %s", e)
+        return {"started": False, "online": False, "engine_installed": True,
+                "message": "The Local AI engine could not start. Choose Install Local AI Engine to repair it."}
+    deadline = time.monotonic() + max(1.0, wait_seconds)
+    while time.monotonic() < deadline:
+        if _probe(timeout=0.7):
+            return {"started": True, "online": True, "engine_installed": True,
+                    "message": "Local AI started."}
+        time.sleep(0.4)
+    return {"started": True, "online": False, "engine_installed": True,
+            "message": "Local AI is starting. This can take a few more seconds — choose Check Again."}
+
+
+# ----------------------------------------------------------- model download
+_pull_lock = threading.Lock()
+_pull_state = {
+    "state": "idle", "model": None, "percent": 0.0, "completed": 0, "total": 0,
+    "message": "No download in progress.", "error": None,
+}
+_pull_thread: threading.Thread | None = None
+
+
+def pull_status() -> dict:
+    with _pull_lock:
+        return dict(_pull_state)
+
+
+def _set_pull(**updates) -> None:
+    with _pull_lock:
+        _pull_state.update(updates)
+
+
+def _pull_worker(model: str) -> None:
+    try:
+        _set_pull(model=model, state="connecting", percent=0.0,
+                  message="Connecting to the Local AI engine…", error=None,
+                  completed=0, total=0)
+        started = ensure_running(wait_seconds=8)
+        if not started.get("online"):
+            _set_pull(state="error", message=started.get("message", OFFLINE_MESSAGE),
+                      error=started.get("message", OFFLINE_MESSAGE))
+            return
+        _set_pull(state="downloading", message=f"Downloading {model}…")
+        with httpx.stream(
+            "POST", f"{config.OLLAMA_HOST}/api/pull",
+            json={"model": model, "stream": True}, timeout=httpx.Timeout(30.0, read=None),
+        ) as response:
+            response.raise_for_status()
+            for line in response.iter_lines():
+                if not line:
+                    continue
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                completed = int(event.get("completed") or 0)
+                total = int(event.get("total") or 0)
+                percent = round(completed / total * 100, 1) if total else 0.0
+                status = str(event.get("status") or "Downloading…")
+                if event.get("error"):
+                    _set_pull(state="error", message="The model download failed. Try again.",
+                              error="The model download failed. Try again.")
+                    return
+                _set_pull(completed=completed, total=total, percent=percent,
+                          message=f"{status[:1].upper()}{status[1:]}…" if status else "Downloading…")
+        _set_pull(state="ready", percent=100.0, message=f"{model} is ready to use.")
+    except Exception as e:
+        log.warning("model pull failed: %s", e)
+        _set_pull(state="error", message="The model download could not finish. Check your connection and try again.",
+                  error="The model download could not finish. Check your connection and try again.")
+
+
+def start_pull(model: str) -> dict:
+    global _pull_thread
+    valid = {m["id"] for m in config.AVAILABLE_MODELS}
+    if model not in valid:
+        raise ValueError("Choose a model from the list.")
+    with _pull_lock:
+        if _pull_thread and _pull_thread.is_alive() and _pull_state.get("state") in ("connecting", "downloading"):
+            return dict(_pull_state)
+        _pull_state.update({"state": "connecting", "model": model, "percent": 0.0,
+                            "completed": 0, "total": 0, "error": None,
+                            "message": "Preparing the download…"})
+        _pull_thread = threading.Thread(target=_pull_worker, args=(model,), daemon=True)
+        _pull_thread.start()
+        return dict(_pull_state)
+
+
+# ----------------------------------------------------------- engine download
+_install_lock = threading.Lock()
+_install_state = {
+    "state": "idle", "percent": 0.0, "message": "", "error": None,
+}
+_install_thread: threading.Thread | None = None
+
+
+def install_status() -> dict:
+    with _install_lock:
+        return dict(_install_state)
+
+
+def _set_install(**updates) -> None:
+    with _install_lock:
+        _install_state.update(updates)
+
+
+def _install_worker() -> None:
+    if sys.platform != "win32":
+        _set_install(state="error", message="Automatic installation is available on Windows.",
+                     error="Automatic installation is available on Windows.")
+        return
+    installer = config.DATA_DIR / "downloads" / "OllamaSetup.exe"
+    try:
+        installer.parent.mkdir(parents=True, exist_ok=True)
+        _set_install(state="downloading", percent=0.0, message="Downloading the Local AI engine…", error=None)
+        with urllib.request.urlopen(config.OLLAMA_DOWNLOAD_URL, timeout=30) as response, \
+                open(installer, "wb") as out:
+            total = int(response.headers.get("Content-Length") or 0)
+            done = 0
+            while True:
+                chunk = response.read(1024 * 256)
+                if not chunk:
+                    break
+                out.write(chunk)
+                done += len(chunk)
+                if total:
+                    _set_install(percent=round(done / total * 100, 1))
+        _set_install(state="installing", percent=100.0, message="Installing Local AI…")
+        result = subprocess.run([str(installer), "/VERYSILENT", "/NORESTART"], check=False,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                **hidden_process_kwargs())
+        if result.returncode not in (0, 3010):
+            raise RuntimeError(f"installer exited with {result.returncode}")
+        _set_install(state="done", message="Local AI engine installed. Choose Start Local AI.")
+    except Exception as e:
+        log.warning("Ollama install failed: %s", e)
+        _set_install(state="error", message="The Local AI engine could not be installed. Try again.",
+                     error="The Local AI engine could not be installed. Try again.")
+
+
+def start_install() -> dict:
+    global _install_thread
+    if ollama_exe():
+        _set_install(state="done", percent=100.0, message="Local AI engine is already installed.")
+        return install_status()
+    with _install_lock:
+        if _install_thread and _install_thread.is_alive():
+            return dict(_install_state)
+        _install_state.update({"state": "downloading", "percent": 0.0,
+                               "message": "Preparing the download…", "error": None})
+        _install_thread = threading.Thread(target=_install_worker, daemon=True)
+        _install_thread.start()
+        return dict(_install_state)
+
+
+# ----------------------------------------------------------- schemas
+class QAAnswer(BaseModel):
+    answer: str = Field(description="Concise answer grounded ONLY in the provided sources")
+    citations: list[int] = Field(default_factory=list, description="Source numbers used, e.g. [1, 3]")
+    confidence: str = Field(default="medium", description="low | medium | high")
+
+
+class EditItem(BaseModel):
+    locator: str = Field(description="Exact locator from the context, e.g. p:12 or Sheet!B4")
+    new_text: str = Field(description="Full replacement text / cell value")
+    rationale: str = Field(default="", description="One short sentence on why")
+
+
+class EditProposal(BaseModel):
+    summary: str
+    edits: list[EditItem]
+
+
+class StitchResult(BaseModel):
+    merged_text: str = Field(description="Final merged text combining both edits per the user's intent")
+    explanation: str = Field(default="", description="One or two sentences explaining the merge")
+
+
+def chat_structured(system: str, user: str, schema: type[BaseModel], timeout: float = 180.0) -> BaseModel:
+    s = config.load_settings()
+    _assert_local(config.OLLAMA_HOST)
+    payload = {
+        "model": s["model"],
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "format": schema.model_json_schema(),
+        "stream": False,
+        "think": False,
+        "keep_alive": s["keep_alive"],
+        "options": {"num_ctx": int(s["num_ctx"]), "temperature": float(s["temperature"])},
+    }
+    url = f"{config.OLLAMA_HOST}/api/chat"
+    try:
+        r = httpx.post(url, json=payload, timeout=timeout)
+        if r.status_code == 400 and "think" in r.text.lower():
+            payload.pop("think")  # model doesn't support the think flag (e.g. gemma3)
+            r = httpx.post(url, json=payload, timeout=timeout)
+        if r.status_code == 404:
+            raise AIUnavailable(MODEL_MESSAGE)
+        r.raise_for_status()
+    except httpx.HTTPError:
+        raise AIUnavailable(OFFLINE_MESSAGE)
+    content = r.json().get("message", {}).get("content", "")
+    try:
+        return schema.model_validate_json(content)
+    except ValidationError:
+        try:  # salvage JSON embedded in text
+            start, end = content.index("{"), content.rindex("}") + 1
+            return schema.model_validate(json.loads(content[start:end]))
+        except Exception:
+            raise AIUnavailable("The local model returned an unexpected answer. Try again.")
+
+
+def _budget() -> int:
+    """Characters of source context we can afford inside num_ctx (≈3.5 chars/token, leave room)."""
+    return int(config.load_settings()["num_ctx"] * 3.5 * 0.6)
+
+
+def answer_question(question: str, snippets: list[dict]) -> dict:
+    budget, parts, used = _budget(), [], []
+    for i, sn in enumerate(snippets, start=1):
+        block = f"[{i}] {sn['name']} — {sn['label'] or sn['locator']}\n{sn['content'][:1200]}"
+        if sum(len(p) for p in parts) + len(block) > budget:
+            break
+        parts.append(block)
+        used.append(sn)
+    if not parts:
+        return {"answer": "I couldn't find anything relevant in the indexed documents.", "citations": [],
+                "sources": [], "ai": False}
+    system = ("You are Elevate MC, a private on-device assistant for Elevate MC consultants. Answer ONLY from "
+              "the numbered sources. If the sources don't contain the answer, say so. Be concise and "
+              "cite source numbers.")
+    res = chat_structured(system, "Sources:\n\n" + "\n\n".join(parts) + f"\n\nQuestion: {question}", QAAnswer)
+    return {"answer": res.answer, "citations": [c for c in res.citations if 1 <= c <= len(used)],
+            "confidence": res.confidence, "sources": used, "ai": True}
+
+
+def propose_edit(doc_name: str, kind: str, instruction: str, context_items: list[dict]) -> EditProposal:
+    budget, lines = _budget(), []
+    for it in context_items:
+        line = f"{it['locator']} :: {it['text']}"
+        if sum(len(x) for x in lines) + len(line) > budget:
+            break
+        lines.append(line)
+    if kind == "xlsx":
+        rules = ("Each line is a spreadsheet cell as 'Sheet!REF :: value'. Propose the minimal set of cell "
+                 "changes. Use locators exactly as shown (Sheet!B4). Keep formulas (starting with '=') unless "
+                 "the instruction explicitly changes them. Numbers must be plain numbers.")
+    else:
+        rules = ("Each line is a Word paragraph as 'p:INDEX :: text'. Propose the minimal set of paragraph "
+                 "rewrites. Use the exact locator (p:INDEX). new_text is the FULL new paragraph text. Do not "
+                 "touch paragraphs the instruction doesn't concern. Keep Australian English.")
+    system = "You are a careful document editor. You only propose edits; a human reviews them. " + rules
+    user = f"Document: {doc_name}\n\nContent:\n" + "\n".join(lines) + f"\n\nInstruction: {instruction}"
+    prop = chat_structured(system, user, EditProposal)
+    valid = {it["locator"] for it in context_items}
+    prop.edits = [e for e in prop.edits if e.locator in valid or kind == "xlsx"]
+    return prop
+
+
+def stitch(base: str, pc: str, phone: str, intent: str, unit: str = "paragraph(s)") -> StitchResult:
+    system = ("You merge two concurrent edits of the same document section made by the same employee on a PC "
+              "and on a phone. Combine BOTH sets of changes faithfully, following the employee's intent. Do "
+              "not invent facts. Return only the merged text for this section. For multiple paragraphs, "
+              "separate them with a single newline.")
+    user = (f"Unit: {unit}\n\nORIGINAL (before either edit):\n{base or '(empty)'}\n\nPC VERSION:\n{pc or '(deleted)'}"
+            f"\n\nPHONE VERSION:\n{phone or '(deleted)'}\n\nEmployee intent: {intent or 'Keep both changes.'}")
+    return chat_structured(system, user, StitchResult)

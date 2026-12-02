@@ -1,0 +1,231 @@
+"""Elevate MC v2: workspace switching, Local AI controls, branding and packaging paths."""
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from app import config, database as db  # noqa: E402
+from app.parsers import xlsx_handler  # noqa: E402
+from app.services import ai_engine, indexer, seed_demo  # noqa: E402
+from app.storage import local_onedrive  # noqa: E402
+from tests.test_core import PROPOSAL, WORKBOOK, client, env  # noqa: E402,F401
+
+
+def test_excel_display_values_hide_raw_formulas(env):
+    sheets = xlsx_handler.extract(env.read_bytes(WORKBOOK))
+    tracker = next(s for s in sheets if s["name"] == "Project Tracker")
+    row2 = {c["ref"]: c for c in tracker["rows"][1]["cells"] if c}
+    assert row2["F2"]["value"] == "=D2-E2"
+    assert row2["F2"]["display"] == "$144,800"
+    assert row2["G2"]["display"] == "22%"
+
+    readiness = next(s for s in sheets if s["name"] == "AI Readiness Scores")
+    r2 = {c["ref"]: c for c in readiness["rows"][1]["cells"] if c}
+    assert r2["G2"]["value"].startswith("=ROUND(AVERAGE")
+    assert r2["G2"]["display"] == "3.3"
+    assert not r2["G2"]["display"].startswith("=")
+
+
+def test_provider_detection_uses_environment_and_never_seeds_real_drive(env, client, tmp_path, monkeypatch):
+    # Keep the fake cloud drive outside the temporary application-data directory.
+    cloud = tmp_path.parent / f"{tmp_path.name}-OneDrive"
+    cloud.mkdir()
+    monkeypatch.setenv("OneDrive", str(cloud))
+
+    detected = client.get("/api/storage/detect").json()
+    onedrive = next(p for p in detected["providers"] if p["id"] == "onedrive")
+    assert str(cloud.resolve()) in onedrive["paths"]
+    assert detected["providers"] and detected["max_file_mb"] == 25
+
+    (cloud / "Client Proposal.docx").write_bytes(env.read_bytes(PROPOSAL))
+    before = sorted(p.name for p in cloud.rglob("*") if p.is_file())
+    r = client.post("/api/storage/switch", json={"provider": "onedrive", "path": str(cloud)})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["provider"] == "onedrive"
+    assert body["label"] == "OneDrive"
+    assert body["documents"] == 1
+    assert config.current_provider() == "onedrive"
+    assert config.load_settings()["workspace_path"] == str(cloud.resolve())
+    after = sorted(p.name for p in cloud.rglob("*") if p.is_file())
+    assert after == before == ["Client Proposal.docx"]
+    names = [d["name"] for d in client.get("/api/documents").json()]
+    assert names == ["Client Proposal.docx"]
+
+
+def test_storage_switch_rejects_missing_folder(env, client):
+    r = client.post("/api/storage/switch", json={"provider": "google_drive", "path": "/definitely/not/here"})
+    assert r.status_code == 400
+    assert "does not exist" in r.json()["detail"]
+    assert config.current_provider() == "demo"
+
+
+def test_storage_switch_rejects_app_data_overlap(env, client):
+    data = config.DATA_DIR
+    nested = data / "nested"
+    nested.mkdir()
+    for path in (data, data.parent, nested):
+        r = client.post("/api/storage/switch", json={"provider": "onedrive", "path": str(path)})
+        assert r.status_code == 400, r.text
+        assert "application-data" in r.json()["detail"]
+    assert config.current_provider() == "demo"
+
+
+def test_scan_prunes_noise_dirs_and_oversize_files(env, tmp_path, monkeypatch):
+    cloud = tmp_path / "cloud"
+    cloud.mkdir()
+    (cloud / "Keep.docx").write_bytes(b"x")
+    for folder in ("node_modules", ".git", "$RECYCLE.BIN", "_recovery"):
+        (cloud / folder).mkdir()
+        (cloud / folder / "Hidden.docx").write_bytes(b"x")
+    (cloud / "Big.docx").write_bytes(b"x" * 20)
+    monkeypatch.setattr(config, "MAX_FILE_BYTES", 10)
+
+    provider = local_onedrive.LocalOneDrive(cloud, tmp_path / "vault")
+    assert [f.name for f in provider.list_files()] == ["Keep.docx"]
+
+
+def test_ai_start_is_silent_and_friendly_when_uninstalled(env, monkeypatch):
+    monkeypatch.setattr(ai_engine, "_probe", lambda *a, **k: False)
+    monkeypatch.setattr(ai_engine, "ollama_exe", lambda: None)
+    result = ai_engine.ensure_running(wait_seconds=0.1)
+    assert result["online"] is False
+    assert result["engine_installed"] is False
+    assert "Install Local AI Engine" in result["message"]
+    assert "ollama" not in result["message"].lower()
+
+    h = ai_engine.health()
+    assert h["online"] is False and h["engine_installed"] is False
+    assert "Install Local AI Engine" in h["message"]
+
+
+def test_ai_start_launches_hidden_process(env, monkeypatch):
+    calls = {"probe": 0, "popened": []}
+
+    def probe(*a, **k):
+        calls["probe"] += 1
+        return calls["probe"] > 1
+
+    class P:
+        pass
+
+    def fake_popen(argv, **kwargs):
+        calls["popened"].append((argv, kwargs))
+        return P()
+
+    monkeypatch.setattr(ai_engine, "_probe", probe)
+    monkeypatch.setattr(ai_engine, "ollama_exe", lambda: "/opt/ollama")
+    monkeypatch.setattr(ai_engine.subprocess, "Popen", fake_popen)
+    result = ai_engine.ensure_running(wait_seconds=1)
+    assert result["started"] is True and result["online"] is True
+    argv, kwargs = calls["popened"][0]
+    assert argv == ["/opt/ollama", "serve"]
+    assert kwargs["stdout"] is ai_engine.subprocess.DEVNULL
+    assert kwargs["stderr"] is ai_engine.subprocess.DEVNULL
+
+
+def _wait_for_pull(state: str, timeout: float = 4.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = ai_engine.pull_status()
+        if current["state"] == state:
+            return current
+        time.sleep(0.05)
+    return ai_engine.pull_status()
+
+
+def test_model_pull_reports_live_percentage(env, monkeypatch):
+    class FakeStream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            pass
+
+        def iter_lines(self):
+            yield json.dumps({"status": "pulling manifest"})
+            yield json.dumps({"status": "downloading", "completed": 25, "total": 100})
+            yield json.dumps({"status": "downloading", "completed": 100, "total": 100})
+
+    monkeypatch.setattr(ai_engine, "ensure_running", lambda **k: {"online": True})
+    monkeypatch.setattr(ai_engine.httpx, "stream", lambda *a, **k: FakeStream())
+    monkeypatch.setattr(ai_engine, "_pull_thread", None)
+    started = ai_engine.start_pull("gemma3:1b")
+    assert started["state"] in ("connecting", "downloading")
+    finished = _wait_for_pull("ready")
+    assert finished["percent"] == 100.0
+    assert "ready" in finished["message"].lower()
+    assert finished["model"] == "gemma3:1b"
+
+
+def test_model_pull_failure_uses_friendly_message(env, monkeypatch):
+    def broken(*a, **k):
+        raise ai_engine.httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(ai_engine, "ensure_running", lambda **k: {"online": True})
+    monkeypatch.setattr(ai_engine.httpx, "stream", broken)
+    monkeypatch.setattr(ai_engine, "_pull_thread", None)
+    ai_engine.start_pull("gemma3:1b")
+    failed = _wait_for_pull("error")
+    assert failed["state"] == "error"
+    assert "could not finish" in failed["message"].lower()
+    assert "refused" not in failed["message"].lower()
+    assert "connection" in failed["message"].lower()
+
+
+def test_resource_path_uses_pyinstaller_bundle(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    assert config.resource_path("app/static") == tmp_path / "app/static"
+    assert config.resource_path(Path("assets/elevate.ico")) == tmp_path / "assets/elevate.ico"
+
+
+def test_packaging_artifacts_are_configured():
+    root = config.BASE_DIR
+    spec = (root / "packaging" / "elevate.spec").read_text("utf-8")
+    web = (root / "packaging" / "installer_web.iss").read_text("utf-8")
+    offline = (root / "packaging" / "installer_offline.iss").read_text("utf-8")
+    workflow = (root / ".github" / "workflows" / "build-windows.yml").read_text("utf-8")
+    build = (root / "packaging" / "build_windows.ps1").read_text("utf-8")
+
+    assert "console=False" in spec and "elevate.ico" in spec and "app/static" in spec
+    assert "sys._MEIPASS" not in spec  # user data must never live in the bundle
+    assert "CreateDownloadPage" in web and "ElevateMC-Windows.zip" in web
+    assert "/releases/download/v{#ReleaseTag}/" in web
+    assert "ArchiveExtraction=full" in web and "PrivilegesRequired=lowest" in web
+    assert "external extractarchive recursesubdirs" in web
+    assert "CreateExtractionPage" not in web and "ssPostInstall" not in web
+    assert "CreateDownloadPage" not in offline  # offline installs from bundled files
+    assert "Source: \"..\\dist\\ElevateMC\\*\"" in offline
+    assert "windows-latest" in workflow and "v*" in workflow
+    assert "RELEASE_REPO" in workflow and "-ReleaseRepo" in workflow
+    assert "ReleaseRepo" in build and "/DReleaseTag=" in build
+    assert "Python.Runtime.dll" in build and "WebView2Loader.dll" in build
+    assert '"clr"' in spec and "pythonnet" in spec and "clr_loader" in spec
+
+
+def test_branding_has_no_legacy_labels_or_cdn(client):
+    html = client.get("/").text
+    js = client.get("/static/app.js").text
+    css = client.get("/static/styles.css").text
+    visible = html + js
+
+    assert "Elevate MC" in html and "Workspace" in html
+    for forbidden in ("The Brain", "Ask the Brain", "Open in Brain", "GOVERNANCE",
+                      "Recovery Vault", "SQLite FTS5", "data/_recovery"):
+        assert forbidden not in visible, forbidden
+    assert "Activity Log" in js and "Version Recovery" in js
+    assert "Workspace & Drive" in js and "Local AI" in js and "Sync Conflicts" in js
+    assert "--brand: #f28522" in css and "--bg: #2e2e2e" in css
+    assert "--sidebar: #232323" in css and "--brand-hover: #dc7315" in css
+    assert "#0f6cbd" not in css
+    assert "cdn.jsdelivr.net" not in visible
+    assert (config.BASE_DIR / "assets" / "elevate.ico").read_bytes().startswith(b"\x00\x00\x01\x00")
