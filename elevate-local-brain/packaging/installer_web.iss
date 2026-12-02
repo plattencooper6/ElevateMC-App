@@ -8,7 +8,7 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef ReleaseRepo
-  #define ReleaseRepo "elevate-mc/elevate-local-brain"
+  #define ReleaseRepo "plattencooper6/ElevateMC-App"
 #endif
 #ifndef ReleaseTag
   #define ReleaseTag "2.0.0"

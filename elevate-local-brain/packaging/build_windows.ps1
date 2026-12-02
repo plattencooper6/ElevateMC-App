@@ -8,7 +8,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "2.0.0",
-    [string]$ReleaseRepo = "elevate-mc/elevate-local-brain",
+    [string]$ReleaseRepo = "plattencooper6/ElevateMC-App",
     [switch]$SkipTests,
     [switch]$SkipInstallers,
     [switch]$SkipOllama

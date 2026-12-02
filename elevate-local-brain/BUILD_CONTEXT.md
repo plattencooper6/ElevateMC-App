@@ -2,9 +2,9 @@
 
 > **Purpose:** this is the single-source handoff for the Elevate MC v2 build. Copy it with the project into another folder, or paste it into a new coding session, and you should have enough context to continue without the original conversation.
 >
-> **Snapshot:** 2 December 2026 · version `2.0.0` · source at `/var/home/hotdog/Documents/ElevateMC/elevate-local-brain`
+> **Snapshot:** 2 December 2026 · version `2.0.0` · source at `/var/home/hotdog/Documents/GitHub/ElevateMC-App/elevate-local-brain`
 >
-> **Important:** this folder is **not a git repository** yet. Nothing is committed. The Windows bundle and installers have **not been executed locally** because the development machine is Linux. All source, packaging and CI files are complete.
+> **Important:** the project lives in the public repo `plattencooper6/ElevateMC-App`. The GitHub Actions workflow is at the repository root (`.github/workflows/build-windows.yml`), because GitHub only detects workflows there; the application source remains in `elevate-local-brain/`. The Windows bundle and installers have **not been executed locally** because the development machine is Linux. All source, packaging and CI files are complete.
 
 ---
 
@@ -47,8 +47,8 @@
 | Local test suite | **38 passed** |
 | Live API smoke test | Passed |
 | Browser visual QA | Passed |
-| Git repository / commit | **Not created** |
-| Real GitHub owner/repo and release tag | **Not configured** — placeholder only |
+| Git repository / commit | Initialized at `plattencooper6/ElevateMC-App` |
+| Real GitHub owner/repo and release tag | `plattencooper6/ElevateMC-App`, tag `v2.0.0` |
 | Windows `.exe` / installer execution | **Not yet validated** — must run on Windows CI or a Windows PC |
 | Code signing | **Not configured** |
 
@@ -139,7 +139,7 @@ On Windows with Inno Setup 6.3+ installed:
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 `
   -Version 2.0.0 `
-  -ReleaseRepo your-org/your-repo
+  -ReleaseRepo plattencooper6/ElevateMC-App
 ```
 
 Outputs:
@@ -216,6 +216,7 @@ packaging/
   installer_offline.iss     Offline installer embedding dist/ElevateMC
   build_windows.ps1         Test → PyInstaller → zip → both installers
 
+# At the git repository root, outside this folder:
 .github/workflows/
   build-windows.yml         windows-latest CI; artifacts + tag releases
 
@@ -904,7 +905,7 @@ No CDN/external assets. The only permitted external references are loopback URLs
 Parameters:
 
 - `-Version` (default `2.0.0`)
-- `-ReleaseRepo` (default placeholder `elevate-mc/elevate-local-brain`)
+- `-ReleaseRepo` (default `plattencooper6/ElevateMC-App`)
 - `-SkipTests`
 - `-SkipInstallers`
 - `-SkipOllama`
@@ -1120,8 +1121,8 @@ These are intentional choices made during the build:
 
 ### Blocking release
 
-1. **No git repository yet.** The source folder needs `git init`, a remote, a commit and a `v2.0.0` tag.
-2. **Placeholder release repo.** The thin installer defaults to `elevate-mc/elevate-local-brain`; update it to the real owner/repo.
+1. ~~No git repository yet.~~ Done: committed to `plattencooper6/ElevateMC-App` with tag `v2.0.0`.
+2. ~~Placeholder release repo.~~ Done: installers, build script, workflow and README default to `plattencooper6/ElevateMC-App`.
 3. **Windows validation.** Build and run both installers on Windows or via GitHub Actions.
 4. **No code signing.** Windows SmartScreen may warn on the `.exe` installers. Certificate integration is not configured.
 5. **No hash/signature pinning for the Ollama installer or release zip.** The app uses official HTTPS URLs; consider adding signature or checksum verification before enterprise distribution.
@@ -1151,13 +1152,10 @@ These are intentional choices made during the build:
 
 When you are ready to ship:
 
-1. Move/copy the project into its new folder.
-2. `git init`, add the real remote, commit.
-3. Update `ReleaseRepo` in:
-   - `packaging/installer_web.iss`
-   - `packaging/build_windows.ps1`
-   - `README.md` (if desired)
-4. Decide the version, e.g. `2.0.0`.
+1. ~~Move/copy the project into its new folder.~~ Done.
+2. ~~`git init`, add the real remote, commit.~~ Done: `plattencooper6/ElevateMC-App`.
+3. ~~Update `ReleaseRepo`.~~ Done: `plattencooper6/ElevateMC-App` in the installer, build script, workflow and README.
+4. Version: `2.0.0`.
 5. Push the repo.
 6. Push tag `v2.0.0`.
 7. Watch the **Build Windows** workflow.
@@ -1180,7 +1178,7 @@ Manual workflow dispatch is for artifact-only builds. Only a `v*` tag publishes 
 
 If you open this in a new coding session, paste this:
 
-> You are continuing **Elevate MC v2 — Workspace**, a private on-device Windows desktop app at `<project path>`. Read `BUILD_CONTEXT.md` first; it is the authoritative handoff. The stack is Python 3.11+, FastAPI, SQLite FTS5, vanilla HTML/CSS/JS, pywebview on Windows, and local Ollama. Do not introduce Node/Electron/React, cloud AI, CDNs, or vector databases. Preserve the charcoal/orange Elevate MC branding and the rules: app data in `%LOCALAPPDATA%\Elevate MC`, never in the cloud workspace; demo files only for the Demo provider; silent Windows subprocesses; loopback-only server; snapshot before every write; friendly AI errors; Activity Log and Version Recovery naming. The source is complete and locally tested (38 passing tests, smoke test passed), but it is not a git repo, the real GitHub repo/tag is unset, and Windows packaging has not been executed locally. First inspect the current state, then help with the next step: wiring the real release repo, committing, and validating the Windows build via GitHub Actions.
+> You are continuing **Elevate MC v2 — Workspace**, a private on-device Windows desktop app at `<project path>`. Read `BUILD_CONTEXT.md` first; it is the authoritative handoff. The stack is Python 3.11+, FastAPI, SQLite FTS5, vanilla HTML/CSS/JS, pywebview on Windows, and local Ollama. Do not introduce Node/Electron/React, cloud AI, CDNs, or vector databases. Preserve the charcoal/orange Elevate MC branding and the rules: app data in `%LOCALAPPDATA%\Elevate MC`, never in the cloud workspace; demo files only for the Demo provider; silent Windows subprocesses; loopback-only server; snapshot before every write; friendly AI errors; Activity Log and Version Recovery naming. The source is committed at `plattencooper6/ElevateMC-App` (app in `elevate-local-brain/`, workflow at the repo root `.github/workflows/build-windows.yml`) and tagged `v2.0.0`. It is complete and locally tested (38 passing tests, smoke test passed). Windows packaging has not been executed locally; first inspect the current state, then help validate the GitHub Actions Windows build and the generated installers.
 
 ---
 
@@ -1221,7 +1219,7 @@ print("workflow parses")
 PY
 
 # Windows build (on Windows, Inno Setup 6.3+ required)
-powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Version 2.0.0 -ReleaseRepo your-org/your-repo
+powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Version 2.0.0 -ReleaseRepo plattencooper6/ElevateMC-App
 ```
 
 ---

@@ -17,6 +17,9 @@ permissions:
 jobs:
   build-windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: elevate-local-brain
     env:
       VERSION: ${{ github.event.inputs.version || github.ref_name }}
       RELEASE_REPO: ${{ github.repository }}
@@ -30,6 +33,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: elevate-local-brain/requirements.txt
 
       - name: Install Inno Setup
         run: choco install innosetup --yes --no-progress
@@ -42,28 +46,28 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ElevateMC-Windows-Bundle
-          path: dist/ElevateMC/**
+          path: elevate-local-brain/dist/ElevateMC/**
           if-no-files-found: error
 
       - name: Upload portable zip
         uses: actions/upload-artifact@v4
         with:
           name: ElevateMC-Windows-Zip
-          path: dist/ElevateMC-Windows.zip
+          path: elevate-local-brain/dist/ElevateMC-Windows.zip
           if-no-files-found: error
 
       - name: Upload web installer
         uses: actions/upload-artifact@v4
         with:
           name: ElevateMC-WebSetup
-          path: dist/ElevateMC-WebSetup.exe
+          path: elevate-local-brain/dist/ElevateMC-WebSetup.exe
           if-no-files-found: error
 
       - name: Upload offline installer
         uses: actions/upload-artifact@v4
         with:
           name: ElevateMC-Setup
-          path: dist/ElevateMC-Setup.exe
+          path: elevate-local-brain/dist/ElevateMC-Setup.exe
           if-no-files-found: error
 
       - name: Publish release
@@ -74,8 +78,8 @@ jobs:
           draft: false
           prerelease: false
           files: |
-            dist/ElevateMC-Windows.zip
-            dist/ElevateMC-WebSetup.exe
-            dist/ElevateMC-Setup.exe
+            elevate-local-brain/dist/ElevateMC-Windows.zip
+            elevate-local-brain/dist/ElevateMC-WebSetup.exe
+            elevate-local-brain/dist/ElevateMC-Setup.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

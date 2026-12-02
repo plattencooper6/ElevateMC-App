@@ -14,7 +14,7 @@ A private, on-device desktop workspace for Word, Excel and PDF files. Elevate MC
 
 ## Install on Windows
 
-Download one of the installers from the Releases page:
+Download one of the installers from the Releases page at [github.com/plattencooper6/ElevateMC-App/releases](https://github.com/plattencooper6/ElevateMC-App/releases):
 
 - **`ElevateMC-WebSetup.exe`** — small installer that downloads the app bundle from the matching GitHub release. Optionally installs the Local AI engine silently.
 - **`ElevateMC-Setup.exe`** — offline installer with the app bundled, plus the Local AI engine when included by the build.
@@ -84,10 +84,10 @@ Environment overrides:
 ### Build the Windows app
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Version 2.0.0 -ReleaseRepo your-org/your-repo
+powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Version 2.0.0 -ReleaseRepo plattencooper6/ElevateMC-App
 ```
 
-This runs the tests, builds `dist\ElevateMC\`, creates `dist\ElevateMC-Windows.zip`, and compiles both Inno Setup installers. Install Inno Setup 6.3+ first (`choco install innosetup -y`). `-ReleaseRepo` sets the GitHub repository used by the thin web installer to download `ElevateMC-Windows.zip`; it defaults to `elevate-mc/elevate-local-brain`. The GitHub Actions workflow `.github/workflows/build-windows.yml` passes the repository automatically and builds the same artifacts on `windows-latest` for manual runs and `v*` tags. Pushing a tag such as `v2.0.0` publishes a GitHub release containing the zip and both installers, so the web installer can download the matching bundle.
+This runs the tests, builds `dist\ElevateMC\`, creates `dist\ElevateMC-Windows.zip`, and compiles both Inno Setup installers. Install Inno Setup 6.3+ first (`choco install innosetup -y`). `-ReleaseRepo` sets the GitHub repository used by the thin web installer to download `ElevateMC-Windows.zip`; it defaults to `plattencooper6/ElevateMC-App`. The GitHub Actions workflow `.github/workflows/build-windows.yml` passes the repository automatically and builds the same artifacts on `windows-latest` for manual runs and `v*` tags. Pushing a tag such as `v2.0.0` publishes a GitHub release containing the zip and both installers, so the web installer can download the matching bundle.
 
 ### Layout
 

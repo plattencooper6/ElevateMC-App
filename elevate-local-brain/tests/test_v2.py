@@ -193,12 +193,13 @@ def test_packaging_artifacts_are_configured():
     spec = (root / "packaging" / "elevate.spec").read_text("utf-8")
     web = (root / "packaging" / "installer_web.iss").read_text("utf-8")
     offline = (root / "packaging" / "installer_offline.iss").read_text("utf-8")
-    workflow = (root / ".github" / "workflows" / "build-windows.yml").read_text("utf-8")
+    workflow = (root.parent / ".github" / "workflows" / "build-windows.yml").read_text("utf-8")
     build = (root / "packaging" / "build_windows.ps1").read_text("utf-8")
 
     assert "console=False" in spec and "elevate.ico" in spec and "app/static" in spec
     assert "sys._MEIPASS" not in spec  # user data must never live in the bundle
     assert "CreateDownloadPage" in web and "ElevateMC-Windows.zip" in web
+    assert "plattencooper6/ElevateMC-App" in web
     assert "/releases/download/v{#ReleaseTag}/" in web
     assert "ArchiveExtraction=full" in web and "PrivilegesRequired=lowest" in web
     assert "external extractarchive recursesubdirs" in web
@@ -206,6 +207,8 @@ def test_packaging_artifacts_are_configured():
     assert "CreateDownloadPage" not in offline  # offline installs from bundled files
     assert "Source: \"..\\dist\\ElevateMC\\*\"" in offline
     assert "windows-latest" in workflow and "v*" in workflow
+    assert "permissions:" in workflow and "contents: write" in workflow
+    assert "working-directory: elevate-local-brain" in workflow
     assert "RELEASE_REPO" in workflow and "-ReleaseRepo" in workflow
     assert "ReleaseRepo" in build and "/DReleaseTag=" in build
     assert "Python.Runtime.dll" in build and "WebView2Loader.dll" in build
