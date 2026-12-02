@@ -871,6 +871,7 @@ async function renderLocalAiPanel(box, s, models) {
   const h = state.health?.ai || {};
   const pull = state.pull || { state: "idle" };
   const install = state.install || { state: "idle" };
+  const installBusy = ["downloading", "extracting", "starting"].includes(install.state);
   const statusMessage = h.online
     ? (h.message || "Local AI is running.")
     : h.engine_installed
@@ -889,11 +890,11 @@ async function renderLocalAiPanel(box, s, models) {
         ${h.engine_installed ? "" : `<button class="btn" id="ai-install">${icons.dl} Install Local AI Engine</button>`}
         <button class="btn" id="ai-check">${icons.restore} Check Again</button>
       </div>
-      <div id="ai-install-progress" class="${install.state === "downloading" || install.state === "installing" ? "" : "hidden"}" style="margin-top:12px">
+      <div id="ai-install-progress" class="${installBusy ? "" : "hidden"}" style="margin-top:12px">
         <div class="progress"><i id="ai-install-bar" style="width:${install.percent || 0}%"></i></div>
         <div class="progress-label" id="ai-install-text">${esc(install.message || "")}</div>
       </div>
-      <p class="muted small" style="margin:12px 0 0">Local AI runs only on this PC. The engine and models are downloaded only when you choose Download.</p>
+      <p class="muted small" style="margin:12px 0 0">Local AI runs only on this PC. The private engine and models are downloaded only when you choose Install or Download.</p>
     </div>
     <div class="card settings-card">
       <h2>Memory & performance</h2>
@@ -954,7 +955,7 @@ async function renderLocalAiPanel(box, s, models) {
     await refreshHealth();
   };
   if (["connecting", "downloading"].includes(pull.state)) pollPull(box, s, models);
-  if (["downloading", "installing"].includes(install.state)) pollInstall(box, s, models);
+  if (installBusy) pollInstall(box, s, models);
 }
 
 function pollPull(box, s, models) {
@@ -984,8 +985,17 @@ function pollInstall(box, s, models) {
     try {
       state.install = await api("/api/ai/install/status");
       const p = state.install;
-      if (p.state === "done") { toast("Local AI engine installed. Choose Start Local AI.", "ok", 7000); await renderLocalAiPanel(box, s, models); return; }
-      if (p.state === "error") { toast(esc(p.message || "The engine could not be installed."), "bad", 7000); return; }
+      if (p.state === "done") {
+        toast(esc(p.message || "Local AI engine installed."), "ok", 9000);
+        try { state.pull = await api("/api/ai/pull/status"); } catch { /* status refresh is best-effort */ }
+        await renderLocalAiPanel(box, s, models);
+        return;
+      }
+      if (p.state === "error") {
+        toast(esc(p.message || "The engine could not be installed."), "bad", 7000);
+        await renderLocalAiPanel(box, s, models);
+        return;
+      }
       const wrap = $("#ai-install-progress"), bar = $("#ai-install-bar"), text = $("#ai-install-text");
       if (wrap) wrap.classList.remove("hidden");
       if (bar) bar.style.width = `${p.percent || 0}%`;

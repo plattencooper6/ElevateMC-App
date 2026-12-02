@@ -1,9 +1,11 @@
 """Elevate MC v2: workspace switching, Local AI controls, branding and packaging paths."""
 from __future__ import annotations
 
+import io
 import json
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -105,6 +107,44 @@ def test_ai_start_is_silent_and_friendly_when_uninstalled(env, monkeypatch):
     assert "Install Local AI Engine" in h["message"]
 
 
+def test_private_engine_path_is_preferred(env, monkeypatch, tmp_path):
+    engine = tmp_path / "engine"
+    engine.mkdir(exist_ok=True)
+    exe = engine / "ollama.exe"
+    exe.write_bytes(b"private")
+    monkeypatch.setattr(ai_engine.config, "engine_dir", lambda: engine)
+    monkeypatch.setattr(ai_engine.shutil, "which", lambda _: "/usr/bin/ollama")
+
+    assert ai_engine.private_engine_exe() == exe
+    assert ai_engine.ollama_exe() == str(exe)
+
+    exe.unlink()
+    assert ai_engine.ollama_exe() == "/usr/bin/ollama"
+
+
+def test_private_engine_stops_cleanly(env, monkeypatch):
+    class P:
+        terminated = False
+
+        def poll(self):
+            return None
+
+        def terminate(self):
+            self.terminated = True
+
+        def wait(self, timeout=None):
+            pass
+
+        def kill(self):
+            raise AssertionError("clean termination should be enough")
+
+    proc = P()
+    monkeypatch.setattr(ai_engine, "_private_process", proc)
+    ai_engine.stop_private_engine()
+    assert proc.terminated is True
+    assert ai_engine._private_process is None
+
+
 def test_ai_start_launches_hidden_process(env, monkeypatch):
     calls = {"probe": 0, "popened": []}
 
@@ -128,6 +168,77 @@ def test_ai_start_launches_hidden_process(env, monkeypatch):
     assert argv == ["/opt/ollama", "serve"]
     assert kwargs["stdout"] is ai_engine.subprocess.DEVNULL
     assert kwargs["stderr"] is ai_engine.subprocess.DEVNULL
+    assert kwargs["env"]["OLLAMA_MODELS"] == str(config.models_dir())
+    if sys.platform.startswith("win"):
+        assert kwargs["creationflags"] & ai_engine.subprocess.CREATE_NO_WINDOW
+        assert kwargs["creationflags"] & ai_engine.subprocess.DETACHED_PROCESS
+        assert kwargs["startupinfo"].wShowWindow == ai_engine.subprocess.SW_HIDE
+    else:
+        assert kwargs["start_new_session"] is True
+
+
+def test_install_model_falls_back_to_tiny_when_saved_model_is_invalid(env):
+    config.SETTINGS_PATH.write_text(json.dumps({"model": "not-a-real-model"}), "utf-8")
+    assert ai_engine._install_model() == "gemma3:1b"
+
+
+def _wait_for_install(state: str, timeout: float = 5.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        current = ai_engine.install_status()
+        if current["state"] == state:
+            return current
+        time.sleep(0.05)
+    return ai_engine.install_status()
+
+
+def test_engine_install_downloads_and_extracts_silently(env, monkeypatch, tmp_path):
+    engine = tmp_path / "engine"
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(ai_engine.config, "engine_dir", lambda: engine)
+    monkeypatch.setattr(ai_engine.config, "models_dir", lambda: tmp_path / "models")
+    monkeypatch.setattr(ai_engine, "_is_windows", lambda: True)
+    monkeypatch.setattr(ai_engine, "private_engine_exe", lambda: engine / "ollama.exe")
+    monkeypatch.setattr(ai_engine.shutil, "which", lambda _: None)
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("ollama.exe", b"fake-engine")
+        zf.writestr("lib/runtime.txt", b"runtime")
+    payload = buf.getvalue()
+
+    class FakeResponse:
+        headers = {"Content-Length": str(len(payload))}
+
+        def __init__(self):
+            self._stream = io.BytesIO(payload)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self, size=-1):
+            return self._stream.read(size)
+
+    pulled = []
+    monkeypatch.setattr(ai_engine.urllib.request, "urlopen", lambda *a, **k: FakeResponse())
+    monkeypatch.setattr(ai_engine, "ensure_running", lambda **k: {"online": True, "started": True})
+    monkeypatch.setattr(ai_engine, "start_pull", lambda model: pulled.append(model))
+    monkeypatch.setattr(ai_engine, "_install_thread", None)
+    ai_engine._install_state.update({"state": "idle", "percent": 0.0, "message": "",
+                                     "error": None, "model": None})
+
+    first = ai_engine.start_install()
+    assert first["state"] in ("downloading", "extracting", "starting", "done")
+    finished = _wait_for_install("done")
+    assert finished["state"] == "done"
+    assert (engine / "ollama.exe").read_bytes() == b"fake-engine"
+    assert (engine / "lib" / "runtime.txt").read_bytes() == b"runtime"
+    assert not (tmp_path / "downloads" / config.OLLAMA_ENGINE_ARCHIVE).exists()
+    assert pulled == [config.load_settings()["model"]]
+    assert "download" in finished["message"].lower()
 
 
 def _wait_for_pull(state: str, timeout: float = 4.0) -> dict:
@@ -204,8 +315,26 @@ def test_packaging_artifacts_are_configured():
     assert "ArchiveExtraction=full" in web and "PrivilegesRequired=lowest" in web
     assert "external extractarchive recursesubdirs" in web
     assert "CreateExtractionPage" not in web and "ssPostInstall" not in web
+    assert "OllamaSetup" not in web + offline + build
+    assert "ollama-windows-amd64.zip" in web and "ollama-windows-amd64.zip" in build
+    assert 'Name: "installai"; Description: "Set up Local AI Engine"' in web
+    assert 'DestDir: "{localappdata}\\Elevate MC\\engine"' in web
+    assert "download extractarchive" in web and "Tasks: installai" in web
+    assert "ExternalSize:" in web
     assert "CreateDownloadPage" not in offline  # offline installs from bundled files
     assert "Source: \"..\\dist\\ElevateMC\\*\"" in offline
+    assert 'Source: "vendor\\ollama-engine\\*"' in offline
+    assert "BundledAI" in offline and "BundledAI" in build
+    for name, script in (("web", web), ("offline", offline)):
+        depth = 0
+        for line in script.splitlines():
+            token = line.strip().split()[0] if line.strip() else ""
+            if token in ("#ifdef", "#ifndef"):
+                depth += 1
+            elif token == "#endif":
+                depth -= 1
+                assert depth >= 0, name
+        assert depth == 0, name
     assert "windows-latest" in workflow and "v*" in workflow
     assert "permissions:" in workflow and "contents: write" in workflow
     assert "working-directory: elevate-local-brain" in workflow

@@ -44,7 +44,7 @@
 | Conflict + Version Recovery flows | Complete |
 | Packaging spec / Inno scripts / build script | Complete |
 | GitHub Actions Windows workflow | Complete |
-| Local test suite | **38 passed** |
+| Local test suite | **42 passed** |
 | Live API smoke test | Passed |
 | Browser visual QA | Passed |
 | Git repository / commit | Initialized at `plattencooper6/ElevateMC-App` |
@@ -134,7 +134,7 @@ The test fixtures set `BRAIN_NO_WATCH=1` and `ELEVATE_NO_AI_AUTOSTART=1` automat
 
 ### Build the Windows release
 
-On Windows with Inno Setup 6.3+ installed:
+On Windows with Inno Setup 6.5+ installed:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 `
@@ -222,7 +222,7 @@ packaging/
 
 tests/
   test_core.py              24 core tests
-  test_v2.py                12 v2 tests (some parametrized → 38 total outcomes)
+  test_v2.py                16 v2 tests
   smoke.sh                  Live API end-to-end smoke test
 
 run.py                      Desktop entrypoint, native window, folder-picker bridge
@@ -247,7 +247,9 @@ install_launcher.ps1        Finds/installs Python, creates venv, launches app
 | Demo workspace | `<data>/demo_workspace` |
 | Version snapshots | `<data>/_recovery` |
 | WebView storage | `<data>/webview` |
-| Ollama installer download | `<data>/downloads/OllamaSetup.exe` |
+| Private Local AI engine | `<data>/engine/ollama.exe` |
+| Local AI models | `<data>/models` (`OLLAMA_MODELS` when spawned) |
+| Portable engine download | `<data>/downloads/ollama-windows-amd64.zip` |
 | Windowed-app log | `<data>/elevate.log` when stdout/stderr are unavailable |
 
 `config.resource_path()` resolves bundled assets through `sys._MEIPASS` when frozen. Persistent user data must never use `_MEIPASS`.
@@ -434,7 +436,7 @@ All routes are on `http://127.0.0.1:8765`. The server is local-only.
 | POST | `/api/ai/start` | Silently start Ollama if installed; returns health |
 | POST | `/api/ai/pull` | `{model}`; start background model download |
 | GET | `/api/ai/pull/status` | State, model, percent, completed/total bytes, friendly message |
-| POST | `/api/ai/install` | Download and silently run the official Ollama installer |
+| POST | `/api/ai/install` | Download the portable headless engine zip, extract, start, auto-pull the selected model |
 | GET | `/api/ai/install/status` | Engine install state and percent |
 
 ### Documents, search, radar
@@ -583,9 +585,12 @@ The UI shows plain reasons such as “Open in Office right now”, “Saved in t
 - Loopback only: `http://127.0.0.1:11434`.
 - `_assert_local()` refuses any non-loopback host.
 - Executable discovery:
-  1. `ollama` on `PATH`.
-  2. `%LOCALAPPDATA%\Programs\Ollama\ollama.exe` on Windows.
-- Silent start: `ollama serve` with `CREATE_NO_WINDOW`.
+  1. Private portable engine: `%LOCALAPPDATA%\Elevate MC\engine\ollama.exe`.
+  2. `ollama` on `PATH`.
+  3. `%LOCALAPPDATA%\Programs\Ollama\ollama.exe` on Windows.
+- Silent start: `ollama serve` with `CREATE_NO_WINDOW`, `DETACHED_PROCESS` and a hidden `STARTUPINFO` (`SW_HIDE`) on Windows; no console or GUI window.
+- `OLLAMA_MODELS` is set to `%LOCALAPPDATA%\Elevate MC\models` when Elevate MC spawns the engine, so models stay in the app-data folder.
+- The private engine process is tracked and terminated when the Elevate MC window/server closes. A system Ollama is never killed.
 - Waits up to 10 seconds for `/api/tags`; returns a friendly “starting” message rather than blocking the UI.
 - AI autostart in the app lifespan is skipped with `ELEVATE_NO_AI_AUTOSTART=1`.
 
@@ -608,10 +613,13 @@ The UI shows plain reasons such as “Open in Office right now”, “Saved in t
 ### Engine install
 
 - Windows only.
-- Downloads the official `OllamaSetup.exe` to `<data>/downloads/`.
-- Runs it with `/VERYSILENT /NORESTART`, hidden.
-- Accepts exit codes `0` and `3010` (reboot required); anything else is a friendly failure.
-- `start_install()` is idempotent while a thread is alive.
+- Downloads the official portable `ollama-windows-amd64.zip` from
+  `https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip`
+  to `<data>/downloads/` with live percentage progress.
+- Extracts it safely into `<data>/engine/` using Python `zipfile` (no installer process, no console, no desktop window). Nested archive layouts are flattened to `engine\ollama.exe`.
+- Starts `ollama.exe serve` silently and waits up to 30 seconds for the first launch, then automatically begins downloading the selected model (or `gemma3:1b` if the setting is invalid) with the existing model progress bar.
+- `start_install()` is idempotent while a thread is alive; errors use friendly messages only.
+- The installers use the same portable bundle: the thin web installer downloads and extracts the zip natively through Inno Setup, while the offline installer embeds the extracted engine files. `OllamaSetup.exe` is never downloaded or run.
 
 ### Prompting
 
@@ -637,7 +645,8 @@ The UI shows plain reasons such as “Open in Office right now”, “Saved in t
 Only two kinds of external network calls exist:
 
 1. Loopback UI server and Ollama.
-2. Explicit user-triggered Ollama engine/model downloads from official hosts.
+2. Explicit user-triggered GitHub download of the portable engine zip.
+3. Explicit user-triggered model downloads through Ollama's model registry.
 
 No telemetry, no cloud AI, no document upload, no CDN.
 
@@ -918,30 +927,32 @@ Steps:
 4. Verify `dist/ElevateMC/ElevateMC.exe`.
 5. Verify bundled `app/static/index.html`, `Python.Runtime.dll`, `WebView2Loader.dll`.
 6. Create `dist/ElevateMC-Windows.zip`.
-7. Optionally download `vendor/OllamaSetup.exe`.
-8. Find `ISCC.exe` on PATH or standard Inno Setup 6 locations.
+7. Optionally download `vendor/ollama-windows-amd64.zip` and extract it to `vendor/ollama-engine/`.
+8. Find `ISCC.exe` on PATH or standard Inno Setup 7/6 locations.
 9. Build thin web installer with version, tag, output dir, repo.
-10. Build offline installer with optional `/DBundledOllama`.
+10. Build offline installer with optional `/DBundledAI` when the extracted engine is present.
 
 ### Thin web installer — `packaging/installer_web.iss`
 
-- Inno Setup 6.3+ required (`CreateDownloadPage`, `ArchiveExtraction=full`).
+- Inno Setup 6.5+ required (`CreateDownloadPage`, the `[Files]` `download` flag and `ArchiveExtraction=full`).
 - Per-user install: `%LOCALAPPDATA%\Programs\Elevate MC`.
 - Same AppId as the offline installer: `{B2E6D7A4-1F0C-4A88-9B6D-3E9A6F2A7C41}`.
 - Start menu shortcut; optional desktop shortcut.
-- Optional Local AI (Ollama) task, unchecked by default.
-- At `wpReady`, downloads:
-  `https://github.com/{ReleaseRepo}/releases/download/v{ReleaseTag}/ElevateMC-Windows.zip`
-  and optionally `https://ollama.com/download/OllamaSetup.exe`.
-- The zip is extracted by a `[Files]` entry with `external extractarchive recursesubdirs` during the normal install step. This replaced an earlier post-install extraction page so extraction failures terminate Setup cleanly.
+- Optional **Set up Local AI Engine** task, checked by default.
+- At `wpReady`, downloads the app zip:
+  `https://github.com/{ReleaseRepo}/releases/download/v{ReleaseTag}/ElevateMC-Windows.zip`.
+- When the Local AI task is selected, Setup downloads
+  `https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip`
+  natively through its `download` + `extractarchive` flags, behind the normal install progress bar, and extracts it to `%LOCALAPPDATA%\Elevate MC\engine`. No PowerShell, console, Ollama installer or desktop window is launched.
+- The app zip is extracted by a `[Files]` entry with `external extractarchive recursesubdirs` during the normal install step. This replaced an earlier post-install extraction page so extraction failures terminate Setup cleanly.
 - Launch checkbox after install.
 
 ### Offline installer — `packaging/installer_offline.iss`
 
 - Same per-user install and AppId.
 - Embeds `dist/ElevateMC/*`.
-- Embeds `vendor/OllamaSetup.exe` only when `/DBundledOllama` is defined.
-- Optional Local AI task only when Ollama is bundled.
+- Embeds the extracted `vendor/ollama-engine/*` files only when `/DBundledAI` is defined.
+- Optional **Set up Local AI Engine** task, checked by default, only when the engine is bundled. Copied silently by the normal `[Files]` step; no download and no helper process.
 - Launch checkbox after install.
 
 ### CI — `.github/workflows/build-windows.yml`
@@ -1006,7 +1017,7 @@ Manual workflow dispatch only builds artifacts; it does **not** publish a releas
 - CSV/JSON audit export.
 - Swagger/ReDoc disabled and no external assets.
 
-`tests/test_v2.py` — 12 test functions (parametrization yields 38 total outcomes):
+`tests/test_v2.py` — 16 test functions (42 total outcomes):
 
 - Excel display values hide raw formulas.
 - Provider detection via environment and no demo seeding into a real drive.
@@ -1014,17 +1025,21 @@ Manual workflow dispatch only builds artifacts; it does **not** publish a releas
 - Storage switch rejects app-data overlap.
 - Scan prunes noise dirs and oversize files.
 - AI start is silent and friendly when uninstalled.
-- AI start launches a hidden process.
+- Private engine path is preferred over a system Ollama.
+- Private engine process stops cleanly on shutdown.
+- AI start launches a hidden process and sets `OLLAMA_MODELS`.
+- Portable engine download/extraction is mocked, silent and auto-starts the model pull.
+- An invalid saved model falls back to `gemma3:1b` for the first download.
 - Model pull reports live percentage.
 - Model pull failure uses friendly messages.
 - `_MEIPASS` resource path helper.
-- Packaging artifacts/CI configuration.
+- Packaging artifacts/CI configuration, including no `OllamaSetup` and the portable zip flow.
 - Branding has no legacy labels or CDN assets.
 
 Latest result:
 
 ```text
-38 passed, 1 warning in ~6.8s
+42 passed, 1 warning in ~17s
 ```
 
 The warning is a Starlette/httpx deprecation (`install httpx2` instead), not a failure.
@@ -1080,7 +1095,7 @@ Checked in the OpenCode browser:
 - PyInstaller Windows bundle launch.
 - Edge WebView2 window creation on a clean Windows machine.
 - `Python.Runtime.dll` / `WebView2Loader.dll` runtime loading.
-- Inno Setup install/uninstall, shortcuts, optional Ollama, launch checkbox.
+- Inno Setup install/uninstall, shortcuts, optional Local AI engine, launch checkbox.
 - Thin installer download from a real GitHub release.
 - Code signing / SmartScreen behavior.
 
@@ -1099,7 +1114,7 @@ These are intentional choices made during the build:
 5. **Seed demo files only for the Demo provider.** Never seed a real OneDrive/Google Drive folder.
 6. **File-level cloud integration.** The app reads the locally synced folder rather than using Graph/Drive APIs.
 7. **Ignore noise and oversize files.** Prune directories during `os.walk`, skip symlinks, 25 MB cap.
-8. **Centralize hidden Windows subprocesses.** `app/runtime.py::hidden_process_kwargs()` returns `CREATE_NO_WINDOW`.
+8. **Centralize hidden Windows subprocesses.** `app/runtime.py::hidden_process_kwargs(detached=True)` combines `CREATE_NO_WINDOW` and `DETACHED_PROCESS` with a hidden `STARTUPINFO`; the private Ollama server always uses it.
 9. **Loopback only.** `127.0.0.1` for UI and Ollama; no remote AI endpoint.
 10. **Safe Excel formula evaluation.** AST-based evaluator, no `eval`; prefer cached values; format display values.
 11. **Snapshot before every write.** Prevents data loss during edits, merges and restores.
@@ -1107,13 +1122,14 @@ These are intentional choices made during the build:
 13. **Three-way conflicts preserve both originals permanently.** PC/Phone copies are never deleted; resolution writes a `pre_merge` snapshot.
 14. **AI is optional.** Search, manual edits, recovery and conflict review still work offline.
 15. **Friendly AI messaging.** No raw exceptions or CLI instructions in the UI.
-16. **Thin installer downloads the zip at `wpReady`.** Extraction is a normal `[Files]` step with `external extractarchive recursesubdirs`; this replaced `CreateExtractionPage`/`ssPostInstall` so failures terminate Setup cleanly.
+16. **Installers use native Inno download/extraction.** The app zip downloads at `wpReady`; the optional portable engine zip downloads through `[Files]` `download + extractarchive` and extracts to the app-data engine folder. No helper process or Ollama installer UI is used.
 17. **Release repo/tag are configurable.** `ReleaseRepo`/`ReleaseTag` preprocessor defines and `-ReleaseRepo`/`-ReleaseTag` build parameters.
 18. **PyInstaller collects webview/pythonnet/clr_loader explicitly.** Windows hidden imports include `clr`, `pythonnet`, `clr_loader`.
 19. **UI radii 4–6px.** Pills and circles remain fully rounded.
 20. **Legacy routes redirect.** `#conflicts`, `#vault`, `#audit` map to the unified Settings tabs.
 21. **No visible implementation jargon.** FTS5 and `_recovery` are hidden; user-facing names are Activity Log and Version Recovery.
 22. **Accurate file labels.** `Open PDF`, `Open in Word`, `Open in Excel`.
+23. **Portable headless AI only.** Elevate MC downloads `ollama-windows-amd64.zip`, stores the engine in `<data>/engine`, stores models in `<data>/models`, and never uses `OllamaSetup.exe` or opens an Ollama console/desktop window.
 
 ---
 
@@ -1125,7 +1141,7 @@ These are intentional choices made during the build:
 2. ~~Placeholder release repo.~~ Done: installers, build script, workflow and README default to `plattencooper6/ElevateMC-App`.
 3. **Windows validation.** Build and run both installers on Windows or via GitHub Actions.
 4. **No code signing.** Windows SmartScreen may warn on the `.exe` installers. Certificate integration is not configured.
-5. **No hash/signature pinning for the Ollama installer or release zip.** The app uses official HTTPS URLs; consider adding signature or checksum verification before enterprise distribution.
+5. **No hash/signature pinning for the portable engine zip or release zip.** The app uses official HTTPS URLs; consider adding signature or checksum verification before enterprise distribution.
 
 ### Design limitations
 
@@ -1140,7 +1156,7 @@ These are intentional choices made during the build:
 ### Possible next improvements
 
 - Add Authenticode signing to both installers and the PyInstaller exe.
-- Add SHA-256 pinning/verification for the thin-installer zip and Ollama installer.
+- Add SHA-256 pinning/verification for the thin-installer zip and portable engine zip.
 - Add a phone-facing web page that uses the existing phone-save API.
 - Add a startup health check for WebView2 availability with a friendly repair message.
 - Add a Windows integration test that launches the built exe and checks the window/server.
@@ -1178,7 +1194,7 @@ Manual workflow dispatch is for artifact-only builds. Only a `v*` tag publishes 
 
 If you open this in a new coding session, paste this:
 
-> You are continuing **Elevate MC v2 — Workspace**, a private on-device Windows desktop app at `<project path>`. Read `BUILD_CONTEXT.md` first; it is the authoritative handoff. The stack is Python 3.11+, FastAPI, SQLite FTS5, vanilla HTML/CSS/JS, pywebview on Windows, and local Ollama. Do not introduce Node/Electron/React, cloud AI, CDNs, or vector databases. Preserve the charcoal/orange Elevate MC branding and the rules: app data in `%LOCALAPPDATA%\Elevate MC`, never in the cloud workspace; demo files only for the Demo provider; silent Windows subprocesses; loopback-only server; snapshot before every write; friendly AI errors; Activity Log and Version Recovery naming. The source is committed at `plattencooper6/ElevateMC-App` (app in `elevate-local-brain/`, workflow at the repo root `.github/workflows/build-windows.yml`) and tagged `v2.0.0`. It is complete and locally tested (38 passing tests, smoke test passed). Windows packaging has not been executed locally; first inspect the current state, then help validate the GitHub Actions Windows build and the generated installers.
+> You are continuing **Elevate MC v2 — Workspace**, a private on-device Windows desktop app at `<project path>`. Read `BUILD_CONTEXT.md` first; it is the authoritative handoff. The stack is Python 3.11+, FastAPI, SQLite FTS5, vanilla HTML/CSS/JS, pywebview on Windows, and local Ollama. Do not introduce Node/Electron/React, cloud AI, CDNs, or vector databases. Preserve the charcoal/orange Elevate MC branding and the rules: app data in `%LOCALAPPDATA%\Elevate MC`, never in the cloud workspace; demo files only for the Demo provider; silent Windows subprocesses; loopback-only server; snapshot before every write; friendly AI errors; Activity Log and Version Recovery naming. The source is committed at `plattencooper6/ElevateMC-App` (app in `elevate-local-brain/`, workflow at the repo root `.github/workflows/build-windows.yml`) and tagged `v2.0.0`. It is complete and locally tested (42 passing tests, smoke test passed). Windows packaging has not been executed locally; first inspect the current state, then help validate the GitHub Actions Windows build and the generated installers. The Local AI flow uses only the official portable headless `ollama-windows-amd64.zip`; never reintroduce `OllamaSetup.exe`.
 
 ---
 
@@ -1218,7 +1234,7 @@ yaml.safe_load(Path(".github/workflows/build-windows.yml").read_text())
 print("workflow parses")
 PY
 
-# Windows build (on Windows, Inno Setup 6.3+ required)
+# Windows build (on Windows, Inno Setup 6.5+ required)
 powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Version 2.0.0 -ReleaseRepo plattencooper6/ElevateMC-App
 ```
 

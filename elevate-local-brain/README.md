@@ -16,8 +16,8 @@ A private, on-device desktop workspace for Word, Excel and PDF files. Elevate MC
 
 Download one of the installers from the Releases page at [github.com/plattencooper6/ElevateMC-App/releases](https://github.com/plattencooper6/ElevateMC-App/releases):
 
-- **`ElevateMC-WebSetup.exe`** — small installer that downloads the app bundle from the matching GitHub release. Optionally installs the Local AI engine silently.
-- **`ElevateMC-Setup.exe`** — offline installer with the app bundled, plus the Local AI engine when included by the build.
+- **`ElevateMC-WebSetup.exe`** — small installer that downloads the app bundle from the matching GitHub release. The checked-by-default **Set up Local AI Engine** task downloads and extracts the portable, headless engine silently.
+- **`ElevateMC-Setup.exe`** — offline installer with the app bundled, plus the portable Local AI engine when included by the build. The same checked-by-default task copies it silently. No separate Ollama installer or desktop window is used.
 
 Both install per user in `%LOCALAPPDATA%\Programs\Elevate MC`, create Start menu shortcuts, and require no administrator rights and no terminal. App data lives separately in `%LOCALAPPDATA%\Elevate MC`.
 
@@ -28,7 +28,7 @@ On first launch, choose your workspace in **Settings → Workspace & Drive**. El
 Elevate MC uses [Ollama](https://ollama.com) entirely on this PC:
 
 1. Open **Settings → Local AI**.
-2. Choose **Start Local AI**. If Ollama is installed, Elevate MC starts it silently in the background.
+2. Choose **Start Local AI**. Elevate MC starts its private headless engine silently in the background; if the engine is missing, **Install Local AI Engine** downloads it first.
 3. Choose a model and click **Download**. Live progress appears under the model.
 4. Ask questions or request edits. The model unloads after the configured idle time to free memory.
 
@@ -38,14 +38,15 @@ Models offered:
 - **Gemma 3 1B** — ultra-light for slower machines.
 - **Qwen 3 4B** — compact reasoning model.
 
-If the engine is missing, **Install Local AI Engine** downloads and runs the official Ollama installer silently. Friendly status messages replace command-line instructions. Search, manual edits, Version Recovery and conflict review continue to work without AI.
+If the engine is missing, **Install Local AI Engine** downloads the official portable Windows bundle (`ollama-windows-amd64.zip`) inside Elevate MC, shows download and extraction progress, extracts it into `%LOCALAPPDATA%\Elevate MC\engine`, starts it without a console or desktop window, and begins downloading the selected model. Models are stored in `%LOCALAPPDATA%\Elevate MC\models`, so the AI stays entirely inside Elevate MC's local data folder. Friendly status messages replace command-line instructions. Search, manual edits, Version Recovery and conflict review continue to work without AI.
 
 ## Privacy
 
 Network calls go only to:
 
 - `127.0.0.1` for the local UI server and Ollama on port `11434`.
-- Ollama's download hosts, only when you explicitly choose to install the engine or download a model.
+- GitHub, only when you explicitly choose to install the portable Local AI engine.
+- Ollama's model registry, only when you explicitly choose to download a model.
 
 There is no telemetry, no cloud AI, no CDN font or script, and no upload of document content. The UI uses only local static assets.
 
@@ -87,7 +88,7 @@ Environment overrides:
 powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Version 2.0.0 -ReleaseRepo plattencooper6/ElevateMC-App
 ```
 
-This runs the tests, builds `dist\ElevateMC\`, creates `dist\ElevateMC-Windows.zip`, and compiles both Inno Setup installers. Install Inno Setup 6.3+ first (`choco install innosetup -y`). `-ReleaseRepo` sets the GitHub repository used by the thin web installer to download `ElevateMC-Windows.zip`; it defaults to `plattencooper6/ElevateMC-App`. The GitHub Actions workflow `.github/workflows/build-windows.yml` passes the repository automatically and builds the same artifacts on `windows-latest` for manual runs and `v*` tags. Pushing a tag such as `v2.0.0` publishes a GitHub release containing the zip and both installers, so the web installer can download the matching bundle.
+This runs the tests, builds `dist\ElevateMC\`, creates `dist\ElevateMC-Windows.zip`, and compiles both Inno Setup installers. Install Inno Setup 6.5+ first (`choco install innosetup -y`). The web installer downloads `ElevateMC-Windows.zip` and, when the optional Local AI task is selected, the official portable `ollama-windows-amd64.zip` inside Setup; the offline installer embeds the extracted portable engine files. No `OllamaSetup.exe` is downloaded or run. `-ReleaseRepo` sets the GitHub repository used by the thin web installer; it defaults to `plattencooper6/ElevateMC-App`. The GitHub Actions workflow `.github/workflows/build-windows.yml` passes the repository automatically and builds the same artifacts on `windows-latest` for manual runs and `v*` tags. Pushing a tag such as `v2.0.0` publishes a GitHub release containing the zip and both installers, so the web installer can download the matching bundle.
 
 ### Layout
 

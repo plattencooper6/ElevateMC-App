@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from app import config  # noqa: E402
 from app.runtime import prepare_webview_window  # noqa: E402
+from app.services import ai_engine  # noqa: E402
 
 
 def _already_running(host: str, port: int) -> bool:
@@ -124,25 +125,28 @@ def main() -> None:
             return
 
     use_browser = args.browser and not sys.platform.startswith("win")
-    if use_browser:
+    try:
+        if use_browser:
+            _open_browser(url)
+            try:
+                while True:
+                    time.sleep(3600)
+            except KeyboardInterrupt:
+                return
+        if _open_window(url):
+            return
+        if sys.platform.startswith("win"):
+            logging.error("Elevate MC could not open its native window")
+            return
+        # Linux development fallback when no WebKit/GTK backend is installed.
         _open_browser(url)
         try:
             while True:
                 time.sleep(3600)
         except KeyboardInterrupt:
             return
-    if _open_window(url):
-        return
-    if sys.platform.startswith("win"):
-        logging.error("Elevate MC could not open its native window")
-        return
-    # Linux development fallback when no WebKit/GTK backend is installed.
-    _open_browser(url)
-    try:
-        while True:
-            time.sleep(3600)
-    except KeyboardInterrupt:
-        return
+    finally:
+        ai_engine.stop_private_engine()
 
 
 if __name__ == "__main__":

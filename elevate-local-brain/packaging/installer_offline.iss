@@ -1,13 +1,13 @@
-; Elevate MC offline installer (Inno Setup 6.3+).
-; Embeds dist\ElevateMC\ and, when downloaded by build_windows.ps1, a silent
-; Ollama installer for a complete offline Local AI setup.
+; Elevate MC offline installer (Inno Setup 6.5+).
+; Embeds dist\ElevateMC\ and, when the build script has prepared it, the official
+; portable headless Ollama engine. No Ollama installer or desktop window is used.
 #ifndef AppVersion
   #define AppVersion "2.0.0"
 #endif
 #ifndef OutputDir
   #define OutputDir "..\dist"
 #endif
-; build_windows.ps1 defines BundledOllama when vendor\OllamaSetup.exe is present.
+; build_windows.ps1 defines BundledAI when vendor\ollama-engine\ollama.exe is present.
 
 [Setup]
 AppId={{B2E6D7A4-1F0C-4A88-9B6D-3E9A6F2A7C41}
@@ -39,14 +39,14 @@ VersionInfoProductName=Elevate MC
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-#ifdef BundledOllama
-Name: "installollama"; Description: "Install Local AI (Ollama) for private on-device answers"; GroupDescription: "Local AI:"; Flags: unchecked
+#ifdef BundledAI
+Name: "installai"; Description: "Set up Local AI Engine"; GroupDescription: "Local AI:"
 #endif
 
 [Files]
 Source: "..\dist\ElevateMC\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-#ifdef BundledOllama
-Source: "vendor\OllamaSetup.exe"; DestDir: "{app}\vendor"; Flags: ignoreversion
+#ifdef BundledAI
+Source: "vendor\ollama-engine\*"; DestDir: "{localappdata}\Elevate MC\engine"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: installai
 #endif
 
 [Icons]
@@ -55,9 +55,7 @@ Name: "{autodesktop}\Elevate MC"; Filename: "{app}\ElevateMC.exe"; Tasks: deskto
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{localappdata}\Elevate MC\engine"
 
 [Run]
-#ifdef BundledOllama
-Filename: "{app}\vendor\OllamaSetup.exe"; Parameters: "/VERYSILENT /NORESTART"; Tasks: installollama; Flags: runhidden waituntilterminated; StatusMsg: "Installing Local AI..."
-#endif
 Filename: "{app}\ElevateMC.exe"; Description: "Launch Elevate MC"; Flags: nowait postinstall skipifsilent

@@ -64,6 +64,7 @@ async def lifespan(app: FastAPI):
     yield
     if _watcher:
         _watcher.stop()
+    ai_engine.stop_private_engine()
 
 
 app = FastAPI(title="Elevate MC — Workspace", lifespan=lifespan, docs_url=None, redoc_url=None)

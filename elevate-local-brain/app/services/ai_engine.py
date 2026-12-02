@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.request
+import zipfile
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -35,17 +36,59 @@ MODEL_MESSAGE = "The selected local model is not downloaded yet. Open Settings a
 INSTALL_MESSAGE = "The Local AI engine is not installed yet. Open Settings and choose Install Local AI Engine."
 
 
+def _is_windows() -> bool:
+    return sys.platform.startswith("win")
+
+
+def private_engine_exe() -> Path:
+    """The portable engine Elevate MC owns: %LOCALAPPDATA%\\Elevate MC\\engine\\ollama.exe."""
+    return config.engine_dir() / "ollama.exe"
+
+
 def ollama_exe() -> str | None:
+    """Prefer our private headless engine, then fall back to a system Ollama."""
+    private = private_engine_exe()
+    if private.is_file():
+        return str(private)
     found = shutil.which("ollama")
     if found:
         return found
-    if sys.platform.startswith("win"):
+    if _is_windows():
         local = os.environ.get("LOCALAPPDATA")
         if local:
             exe = Path(local) / "Programs" / "Ollama" / "ollama.exe"
             if exe.exists():
                 return str(exe)
     return None
+
+
+_engine_lock = threading.Lock()
+_private_process: subprocess.Popen | None = None
+
+
+def _is_private_engine(exe: str) -> bool:
+    try:
+        return Path(exe).resolve() == private_engine_exe().resolve()
+    except OSError:
+        return False
+
+
+def stop_private_engine() -> None:
+    """Stop only the private engine this app started; never touch system Ollama."""
+    global _private_process
+    with _engine_lock:
+        proc, _private_process = _private_process, None
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=5)
+    except Exception:
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except Exception:
+            pass
 
 
 def _assert_local(url: str) -> None:
@@ -94,25 +137,38 @@ def health() -> dict:
 
 def ensure_running(wait_seconds: float = 10.0) -> dict:
     """Start Ollama silently when it is installed but not running."""
+    global _private_process
     if _probe():
         return {"started": False, "online": True, "message": "Local AI is already running."}
     exe = ollama_exe()
     if not exe:
         return {"started": False, "online": False, "engine_installed": False,
                 "message": INSTALL_MESSAGE}
-    try:
-        subprocess.Popen(
-            [exe, "serve"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            stdin=subprocess.DEVNULL,
-            close_fds=True,
-            **hidden_process_kwargs(),
-        )
-    except OSError as e:
-        log.warning("could not start Ollama: %s", e)
-        return {"started": False, "online": False, "engine_installed": True,
-                "message": "The Local AI engine could not start. Choose Install Local AI Engine to repair it."}
+
+    config.models_dir().mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    env["OLLAMA_MODELS"] = str(config.models_dir())
+
+    with _engine_lock:
+        existing = _private_process
+        proc = existing if existing is not None and existing.poll() is None else None
+        if proc is None:
+            try:
+                proc = subprocess.Popen(
+                    [exe, "serve"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    stdin=subprocess.DEVNULL,
+                    close_fds=True,
+                    env=env,
+                    **hidden_process_kwargs(detached=True),
+                )
+                if _is_private_engine(exe):
+                    _private_process = proc
+            except OSError as e:
+                log.warning("could not start Ollama: %s", e)
+                return {"started": False, "online": False, "engine_installed": True,
+                        "message": "The Local AI engine could not start. Choose Install Local AI Engine to repair it."}
     deadline = time.monotonic() + max(1.0, wait_seconds)
     while time.monotonic() < deadline:
         if _probe(timeout=0.7):
@@ -201,7 +257,7 @@ def start_pull(model: str) -> dict:
 # ----------------------------------------------------------- engine download
 _install_lock = threading.Lock()
 _install_state = {
-    "state": "idle", "percent": 0.0, "message": "", "error": None,
+    "state": "idle", "percent": 0.0, "message": "", "error": None, "model": None,
 }
 _install_thread: threading.Thread | None = None
 
@@ -216,17 +272,74 @@ def _set_install(**updates) -> None:
         _install_state.update(updates)
 
 
+def _safe_extract_zip(archive: Path, target: Path) -> None:
+    """Extract a zip without letting any entry escape the target folder."""
+    target.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as zf:
+        for info in zf.infolist():
+            name = info.filename.replace("\\", "/")
+            parts = [part for part in name.split("/") if part not in ("", ".")]
+            if not parts or any(part == ".." for part in parts):
+                continue
+            dest = target.joinpath(*parts)
+            if info.is_dir():
+                dest.mkdir(parents=True, exist_ok=True)
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as src, open(dest, "wb") as out:
+                shutil.copyfileobj(src, out)
+
+
+def _install_engine_from_zip(archive: Path) -> Path:
+    """Extract the portable Ollama bundle and return engine\\ollama.exe."""
+    staging = config.DATA_DIR / "downloads" / "engine-extract"
+    if staging.exists():
+        shutil.rmtree(staging)
+    _safe_extract_zip(archive, staging)
+    exe = staging / "ollama.exe"
+    if not exe.is_file():
+        matches = [p for p in staging.rglob("ollama.exe") if p.is_file()]
+        if len(matches) != 1:
+            raise RuntimeError("ollama.exe missing from the portable engine archive")
+        exe = matches[0]
+    root = exe.parent
+    target = config.engine_dir()
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True, exist_ok=True)
+    for item in root.iterdir():
+        shutil.move(str(item), str(target / item.name))
+    shutil.rmtree(staging, ignore_errors=True)
+    installed = target / "ollama.exe"
+    if not installed.is_file():
+        raise RuntimeError("portable engine extraction failed")
+    return installed
+
+
+def _install_model() -> str:
+    """The selected model, falling back to the tiny model if the saved value is invalid."""
+    valid = {m["id"] for m in config.AVAILABLE_MODELS}
+    try:
+        saved = json.loads(config.SETTINGS_PATH.read_text("utf-8")).get("model")
+    except Exception:
+        saved = None
+    model = str(saved) if saved else str(config.load_settings().get("model") or "")
+    return model if model in valid else "gemma3:1b"
+
+
 def _install_worker() -> None:
-    if sys.platform != "win32":
+    if not _is_windows():
         _set_install(state="error", message="Automatic installation is available on Windows.",
                      error="Automatic installation is available on Windows.")
         return
-    installer = config.DATA_DIR / "downloads" / "OllamaSetup.exe"
+    model = _install_model()
+    archive = config.DATA_DIR / "downloads" / config.OLLAMA_ENGINE_ARCHIVE
     try:
-        installer.parent.mkdir(parents=True, exist_ok=True)
-        _set_install(state="downloading", percent=0.0, message="Downloading the Local AI engine…", error=None)
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        _set_install(state="downloading", model=model, percent=0.0,
+                     message="Downloading the Local AI engine…", error=None)
         with urllib.request.urlopen(config.OLLAMA_DOWNLOAD_URL, timeout=30) as response, \
-                open(installer, "wb") as out:
+                open(archive, "wb") as out:
             total = int(response.headers.get("Content-Length") or 0)
             done = 0
             while True:
@@ -237,28 +350,40 @@ def _install_worker() -> None:
                 done += len(chunk)
                 if total:
                     _set_install(percent=round(done / total * 100, 1))
-        _set_install(state="installing", percent=100.0, message="Installing Local AI…")
-        result = subprocess.run([str(installer), "/VERYSILENT", "/NORESTART"], check=False,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                **hidden_process_kwargs())
-        if result.returncode not in (0, 3010):
-            raise RuntimeError(f"installer exited with {result.returncode}")
-        _set_install(state="done", message="Local AI engine installed. Choose Start Local AI.")
+        _set_install(state="extracting", percent=100.0,
+                     message="Extracting the Local AI engine…")
+        _install_engine_from_zip(archive)
+        archive.unlink(missing_ok=True)
+        _set_install(state="starting", percent=100.0,
+                     message="Starting Local AI (the first launch can take a moment)…")
+        started = ensure_running(wait_seconds=30)
+        if not started.get("online"):
+            _set_install(state="error", message=started.get("message", OFFLINE_MESSAGE),
+                         error=started.get("message", OFFLINE_MESSAGE))
+            return
+        _set_install(state="done", percent=100.0,
+                     message=f"Local AI engine installed. Downloading {model}…")
+        try:
+            start_pull(model)
+        except Exception as e:
+            log.warning("could not start the first model download: %s", e)
+            _set_install(state="done", percent=100.0,
+                         message="Local AI engine installed. Choose the model to download it.")
     except Exception as e:
-        log.warning("Ollama install failed: %s", e)
+        log.warning("portable Ollama setup failed: %s", e)
         _set_install(state="error", message="The Local AI engine could not be installed. Try again.",
                      error="The Local AI engine could not be installed. Try again.")
 
 
 def start_install() -> dict:
     global _install_thread
-    if ollama_exe():
+    if private_engine_exe().is_file():
         _set_install(state="done", percent=100.0, message="Local AI engine is already installed.")
         return install_status()
     with _install_lock:
         if _install_thread and _install_thread.is_alive():
             return dict(_install_state)
-        _install_state.update({"state": "downloading", "percent": 0.0,
+        _install_state.update({"state": "downloading", "percent": 0.0, "model": None,
                                "message": "Preparing the download…", "error": None})
         _install_thread = threading.Thread(target=_install_worker, daemon=True)
         _install_thread.start()

@@ -15,6 +15,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
 
@@ -58,13 +59,24 @@ if ($SkipInstallers) {
 
 $vendor = Join-Path $PSScriptRoot "vendor"
 New-Item -ItemType Directory -Force -Path $vendor | Out-Null
-$ollama = Join-Path $vendor "OllamaSetup.exe"
-if (-not $SkipOllama -and -not (Test-Path $ollama)) {
+$aiZip = Join-Path $vendor "ollama-windows-amd64.zip"
+$aiEngine = Join-Path $vendor "ollama-engine"
+$aiExe = Join-Path $aiEngine "ollama.exe"
+if (-not $SkipOllama -and -not (Test-Path $aiExe)) {
     try {
-        Write-Host "Downloading the optional Local AI engine for the offline installer..."
-        Invoke-WebRequest -Uri "https://ollama.com/download/OllamaSetup.exe" -OutFile $ollama -UseBasicParsing
+        Write-Host "Downloading the optional portable Local AI engine for the offline installer..."
+        Invoke-WebRequest -Uri "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip" -OutFile $aiZip -UseBasicParsing
+        if (Test-Path $aiEngine) { Remove-Item -Recurse -Force $aiEngine }
+        Expand-Archive -Path $aiZip -DestinationPath $aiEngine -Force
+        if (-not (Test-Path $aiExe)) {
+            $found = Get-ChildItem -Path $aiEngine -Recurse -Filter "ollama.exe" -File | Select-Object -First 1
+            if (-not $found) { throw "ollama.exe was not found in the downloaded portable engine" }
+            Get-ChildItem -Path $found.Directory.FullName -Force |
+                Move-Item -Destination $aiEngine -Force
+        }
     } catch {
-        Write-Warning "Could not download OllamaSetup.exe; the offline installer will still work and the app can install Local AI from Settings."
+        Write-Warning "Could not prepare the portable Local AI engine; the offline installer will still work and the app can install Local AI from Settings."
+        if (Test-Path $aiEngine) { Remove-Item -Recurse -Force $aiEngine }
     }
 }
 
@@ -73,6 +85,8 @@ $command = Get-Command ISCC.exe -ErrorAction SilentlyContinue
 if ($command) { $iscc = $command.Source }
 if (-not $iscc) {
     foreach ($candidate in @(
+        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 7\ISCC.exe"),
+        (Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"),
         (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
         (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
     )) {
@@ -80,7 +94,7 @@ if (-not $iscc) {
     }
 }
 if (-not $iscc) {
-    throw "Inno Setup 6.3+ was not found. Install it with: choco install innosetup -y"
+    throw "Inno Setup 6.5+ was not found. Install it with: choco install innosetup -y"
 }
 
 $outputDir = Join-Path $Root "dist"
@@ -88,7 +102,7 @@ $outputDir = Join-Path $Root "dist"
 if ($LASTEXITCODE -ne 0) { throw "Web installer build failed" }
 
 $offlineArgs = @("/DAppVersion=$NumericVersion", "/DOutputDir=$outputDir")
-if (Test-Path $ollama) { $offlineArgs += "/DBundledOllama" }
+if (Test-Path $aiExe) { $offlineArgs += "/DBundledAI" }
 & $iscc @offlineArgs (Join-Path $PSScriptRoot "installer_offline.iss")
 if ($LASTEXITCODE -ne 0) { throw "Offline installer build failed" }
 

@@ -1,6 +1,6 @@
-; Elevate MC thin web installer (Inno Setup 6.3+).
-; Downloads the signed release bundle without opening a terminal, then extracts
-; it into a per-user install folder. Local AI (Ollama) is an optional task.
+; Elevate MC thin web installer (Inno Setup 6.5+ for the [Files] download flag).
+; Downloads the app bundle and, when selected, the official portable headless
+; Ollama bundle. No Ollama installer or desktop window is ever launched.
 #ifndef AppVersion
   #define AppVersion "2.0.0"
 #endif
@@ -13,7 +13,7 @@
 #ifndef ReleaseTag
   #define ReleaseTag "2.0.0"
 #endif
-#define OllamaUrl "https://ollama.com/download/OllamaSetup.exe"
+#define AiUrl "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip"
 
 [Setup]
 AppId={{B2E6D7A4-1F0C-4A88-9B6D-3E9A6F2A7C41}
@@ -46,12 +46,18 @@ VersionInfoProductName=Elevate MC
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-Name: "installollama"; Description: "Install Local AI (Ollama) for private on-device answers"; GroupDescription: "Local AI:"; Flags: unchecked
+Name: "installai"; Description: "Set up Local AI Engine"; GroupDescription: "Local AI:"
 
 [Files]
-; The zip is downloaded during the Ready step, then extracted as part of the
+; The app zip is downloaded at the Ready step, then extracted as part of the
 ; normal installation step so extraction errors terminate Setup cleanly.
-Source: "{tmp}\ElevateMC-Windows.zip"; DestDir: "{app}"; Flags: external extractarchive recursesubdirs ignoreversion
+Source: "{tmp}\ElevateMC-Windows.zip"; DestDir: "{app}"; Flags: external extractarchive recursesubdirs createallsubdirs ignoreversion
+; The optional portable engine is downloaded and extracted by Setup itself,
+; behind the normal install progress bar, with no helper process or console.
+; ExternalSize is an estimate because the URL always points at the latest release.
+Source: "{#AiUrl}"; DestName: "ollama-windows-amd64.zip"; DestDir: "{localappdata}\Elevate MC\engine"; \
+  ExternalSize: 1_700_000_000; \
+  Flags: external download extractarchive recursesubdirs createallsubdirs ignoreversion; Tasks: installai
 
 [Icons]
 Name: "{autoprograms}\Elevate MC"; Filename: "{app}\ElevateMC.exe"
@@ -59,9 +65,9 @@ Name: "{autodesktop}\Elevate MC"; Filename: "{app}\ElevateMC.exe"; Tasks: deskto
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
+Type: filesandordirs; Name: "{localappdata}\Elevate MC\engine"
 
 [Run]
-Filename: "{tmp}\OllamaSetup.exe"; Parameters: "/VERYSILENT /NORESTART"; Tasks: installollama; Flags: runhidden waituntilterminated postinstall; StatusMsg: "Installing Local AI..."
 Filename: "{app}\ElevateMC.exe"; Description: "Launch Elevate MC"; Flags: nowait postinstall skipifsilent
 
 [Code]
@@ -85,15 +91,13 @@ begin
     DownloadPage.Clear;
     DownloadPage.Add('https://github.com/{#ReleaseRepo}/releases/download/v{#ReleaseTag}/ElevateMC-Windows.zip',
       'ElevateMC-Windows.zip', '');
-    if WizardIsTaskSelected('installollama') then
-      DownloadPage.Add('{#OllamaUrl}', 'OllamaSetup.exe', '');
     DownloadPage.Show;
     try
       try
         DownloadPage.Download;
       except
         if not DownloadPage.AbortedByUser then
-          MsgBox('Elevate MC could not be downloaded. Check your internet connection and try again.',
+          MsgBox('Elevate MC could not download everything it needs. Check your internet connection and try again.',
             mbError, MB_OK);
         Result := False;
       end;

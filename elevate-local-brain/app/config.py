@@ -49,7 +49,19 @@ PORT = int(os.environ.get("BRAIN_PORT", "8765"))
 
 # Ollama is ONLY ever reached on loopback. Never change this to a remote host.
 OLLAMA_HOST = "http://127.0.0.1:11434"
-OLLAMA_DOWNLOAD_URL = "https://ollama.com/download/OllamaSetup.exe"
+# Official portable, headless Windows bundle. No installer UI, no desktop window.
+OLLAMA_DOWNLOAD_URL = "https://github.com/ollama/ollama/releases/latest/download/ollama-windows-amd64.zip"
+OLLAMA_ENGINE_ARCHIVE = "ollama-windows-amd64.zip"
+
+
+def engine_dir() -> Path:
+    """Private portable Local AI engine managed by Elevate MC."""
+    return DATA_DIR / "engine"
+
+
+def models_dir() -> Path:
+    """Ollama model store, kept inside Elevate MC's local data folder."""
+    return DATA_DIR / "models"
 
 AVAILABLE_MODELS = [
     {"id": "gemma3:4b", "label": "Gemma 3 4B", "note": "Balanced quality and speed (default)"},
@@ -76,6 +88,8 @@ def ensure_dirs() -> None:
     global ONEDRIVE_DIR
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     RECOVERY_DIR.mkdir(parents=True, exist_ok=True)
+    engine_dir().mkdir(parents=True, exist_ok=True)
+    models_dir().mkdir(parents=True, exist_ok=True)
     refresh_workspace()
     if current_provider() == "demo":
         DEMO_DIR.mkdir(parents=True, exist_ok=True)
