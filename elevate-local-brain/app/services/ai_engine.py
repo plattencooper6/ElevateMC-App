@@ -502,3 +502,78 @@ def stitch(base: str, pc: str, phone: str, intent: str, unit: str = "paragraph(s
     user = (f"Unit: {unit}\n\nORIGINAL (before either edit):\n{base or '(empty)'}\n\nPC VERSION:\n{pc or '(deleted)'}"
             f"\n\nPHONE VERSION:\n{phone or '(deleted)'}\n\nEmployee intent: {intent or 'Keep both changes.'}")
     return chat_structured(system, user, StitchResult)
+
+
+# ----------------------------------------------------------- AI readiness assist
+class ReadinessExplanation(BaseModel):
+    explanation: str = Field(
+        description="Plain-English explanation of what this maturity question is really asking, "
+                    "in 2-3 short sentences")
+    example: str = Field(
+        description="One practical, concrete example a consultant could use in a client workshop")
+
+
+class ReadinessActionPlan(BaseModel):
+    summary: str = Field(description="One or two sentences summarising the remediation focus")
+    days_30: list[str] = Field(
+        default_factory=list,
+        description="Concise checklist actions for the first 30 days, highest priority first")
+    days_60: list[str] = Field(
+        default_factory=list, description="Concise checklist actions for days 31-60")
+    days_90: list[str] = Field(
+        default_factory=list, description="Concise checklist actions for days 61-90")
+
+
+def explain_readiness_question(question: dict, level_name: str, stage_label: str,
+                               minimum: int | None, priority: str | None) -> dict:
+    """Explain one readiness question in plain English for a non-technical client workshop."""
+    options = "\n".join(question.get("options") or [])
+    minimum_text = (f"The {stage_label} stage requires a score of at least {minimum}."
+                    if minimum is not None else
+                    f"There is no minimum score for the {stage_label} stage on this question.")
+    system = (
+        "You are a senior Elevate MC AI-readiness consultant helping a non-technical client "
+        "understand the AI Readiness Decision Register. Use plain Australian English, avoid jargon "
+        "and acronyms, and never invent facts about the client. Explain the underlying maturity "
+        "question, not just the scoring scale. Return a 2-3 sentence explanation and exactly one "
+        "practical example that a consultant could discuss in a workshop."
+    )
+    user = (
+        f"Readiness level: {level_name}\n"
+        f"Pre-pilot priority: {priority or 'Low'}\n"
+        f"Target stage: {stage_label}. {minimum_text}\n\n"
+        f"Question: {question.get('question')}\n\n"
+        f"Scoring statements:\n{options}"
+    )
+    result = chat_structured(system, user, ReadinessExplanation)
+    return {"explanation": result.explanation.strip(), "example": result.example.strip()}
+
+
+def draft_readiness_action_plan(assessment: dict, summary: dict) -> dict:
+    """Draft a concise 30-60-90 day remediation checklist from failed/incomplete items only."""
+    actions = summary.get("actions") or []
+    lines = []
+    for item in actions[:40]:
+        kind = "Readiness" if item.get("type") == "readiness" else "Development"
+        bucket = {1: "High-priority readiness", 2: "Readiness", 3: "Required before pilot"}.get(
+            item.get("category"), "Gap")
+        detail = item.get("detail") or ""
+        lines.append(f"- [{bucket}] {item.get('question_id')} {kind}: {item.get('title')} ({detail})")
+    if not lines:
+        lines.append("- No failed readiness thresholds or required development items.")
+    system = (
+        "You are a senior Elevate MC AI-readiness consultant. Create a concise, practical "
+        "30-60-90 day remediation checklist for the client using ONLY the listed failed or "
+        "incomplete register items. Do not add new facts, vendors or technologies. Put the "
+        "highest-priority and pre-pilot must-haves in the first 30 days. Use short action "
+        "statements, Australian English, and no more than 8 items across the whole plan."
+    )
+    user = (
+        f"Client: {assessment.get('client_name') or '—'}\n"
+        f"Project: {assessment.get('project_name') or '—'}\n"
+        f"Target stage: {summary.get('stage_label') or 'Pilot'}\n"
+        f"Overall verdict: {summary.get('verdict_label') or 'Not Ready'}\n\n"
+        "Failed or incomplete items:\n" + "\n".join(lines)
+    )
+    plan = chat_structured(system, user, ReadinessActionPlan)
+    return plan.model_dump()

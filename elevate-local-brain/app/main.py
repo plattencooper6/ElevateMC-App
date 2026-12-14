@@ -23,7 +23,7 @@ from pydantic import BaseModel
 from . import config, database as db
 from .parsers import docx_handler, pdf_handler, xlsx_handler
 from .runtime import hidden_process_kwargs
-from .services import ai_engine, conflict_stitcher, indexer, seed_demo
+from .services import ai_engine, conflict_stitcher, indexer, readiness, seed_demo
 from .storage.base import FileInUseError
 from .storage.local_onedrive import get_storage, reset_storage
 
@@ -515,6 +515,188 @@ def conflict_resolve(cid: int, body: ResolveIn):
         return conflict_stitcher.resolve(cid, body.choices, body.mode)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+# ------------------------------------------------------------------ AI readiness
+class ReadinessCreateIn(BaseModel):
+    client_name: str = ""
+    project_name: str = ""
+    target_stage: str = "pilot"
+    consultant_name: str = ""
+
+
+class ReadinessUpdateIn(BaseModel):
+    client_name: str | None = None
+    project_name: str | None = None
+    target_stage: str | None = None
+    consultant_name: str | None = None
+    status: str | None = None
+
+
+class ReadinessResponseIn(BaseModel):
+    score: int | None = None
+    notes: str | None = None
+
+
+class DevelopmentResponseIn(BaseModel):
+    status: str | None = None
+    response_text: str | None = None
+    owner: str | None = None
+
+
+class ReadinessExplainIn(BaseModel):
+    question_id: str
+
+
+@app.get("/api/readiness/schema")
+def readiness_schema():
+    return readiness.load_schema()
+
+
+@app.get("/api/readiness")
+def readiness_assessments():
+    return readiness.list_assessments()
+
+
+@app.post("/api/readiness", status_code=201)
+def readiness_create(body: ReadinessCreateIn):
+    try:
+        created = readiness.create_assessment(body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    db.audit("readiness_created", detail={
+        "assessment_id": created["assessment"]["id"],
+        "client": created["assessment"]["client_name"],
+        "project": created["assessment"]["project_name"],
+        "stage": created["assessment"]["target_stage"],
+    })
+    return created
+
+
+@app.get("/api/readiness/{assessment_id}")
+def readiness_detail(assessment_id: int):
+    try:
+        return readiness.get_assessment(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+
+
+@app.patch("/api/readiness/{assessment_id}")
+def readiness_update(assessment_id: int, body: ReadinessUpdateIn):
+    try:
+        return readiness.update_assessment(assessment_id, body.model_dump(exclude_unset=True))
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/readiness/{assessment_id}")
+def readiness_delete(assessment_id: int):
+    try:
+        readiness.delete_assessment(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    db.audit("readiness_deleted", detail={"assessment_id": assessment_id})
+    return {"ok": True}
+
+
+@app.post("/api/readiness/{assessment_id}/duplicate", status_code=201)
+def readiness_duplicate(assessment_id: int):
+    try:
+        copy = readiness.duplicate_assessment(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    db.audit("readiness_duplicated", detail={
+        "source_id": assessment_id,
+        "assessment_id": copy["assessment"]["id"],
+    })
+    return copy
+
+
+@app.put("/api/readiness/{assessment_id}/responses/{question_id}")
+def readiness_save_response(assessment_id: int, question_id: str, body: ReadinessResponseIn):
+    try:
+        return readiness.save_readiness_response(
+            assessment_id, question_id, body.model_dump(exclude_unset=True))
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.put("/api/readiness/{assessment_id}/development/{question_id}")
+def readiness_save_development(assessment_id: int, question_id: str,
+                               body: DevelopmentResponseIn):
+    try:
+        return readiness.save_development_response(
+            assessment_id, question_id, body.model_dump(exclude_unset=True))
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/readiness/{assessment_id}/summary")
+def readiness_summary(assessment_id: int):
+    try:
+        return readiness.get_summary(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+
+
+@app.get("/api/readiness/{assessment_id}/export/xlsx")
+def readiness_export(assessment_id: int):
+    try:
+        payload = readiness.build_workbook(assessment_id)
+        filename = readiness.export_filename(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    db.audit("readiness_exported", detail={"assessment_id": assessment_id})
+    return Response(
+        content=payload,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@app.post("/api/readiness/{assessment_id}/explain")
+def readiness_explain(assessment_id: int, body: ReadinessExplainIn):
+    try:
+        assessment = readiness.get_assessment(assessment_id)["assessment"]
+        question = readiness.readiness_question(body.question_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    if question is None:
+        raise HTTPException(404, "Readiness question not found")
+    minimum = readiness.minimum_score(question, assessment["target_stage"])
+    result = ai_engine.explain_readiness_question(
+        question,
+        question.get("level_name") or "Readiness",
+        assessment["stage_label"],
+        minimum,
+        question.get("pre_pilot_priority"),
+    )
+    db.audit("readiness_explained", detail={
+        "assessment_id": assessment_id, "question_id": body.question_id})
+    return {"ok": True, "ai": True, "question_id": body.question_id, **result}
+
+
+@app.post("/api/readiness/{assessment_id}/action-plan")
+def readiness_action_plan(assessment_id: int):
+    try:
+        data = readiness.get_assessment(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    summary = data["summary"]
+    if not summary.get("actions"):
+        return {"ok": True, "ai": False, "plan": None,
+                "message": "No gaps or incomplete items to plan."}
+    plan = ai_engine.draft_readiness_action_plan(data["assessment"], summary)
+    db.audit("readiness_action_plan", detail={
+        "assessment_id": assessment_id, "actions": len(summary.get("actions") or [])})
+    return {"ok": True, "ai": True, "plan": plan,
+            "actions": len(summary.get("actions") or [])}
 
 
 # ------------------------------------------------------------------ audit

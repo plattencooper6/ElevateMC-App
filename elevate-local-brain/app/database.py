@@ -60,6 +60,37 @@ CREATE TABLE IF NOT EXISTS audit_log (
     rel_path TEXT,
     detail TEXT
 );
+CREATE TABLE IF NOT EXISTS readiness_assessments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_name TEXT NOT NULL DEFAULT '',
+    project_name TEXT NOT NULL DEFAULT '',
+    target_stage TEXT NOT NULL DEFAULT 'pilot',
+    consultant_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'draft'
+);
+CREATE TABLE IF NOT EXISTS readiness_responses (
+    assessment_id INTEGER NOT NULL,
+    question_id TEXT NOT NULL,
+    score INTEGER,
+    notes TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (assessment_id, question_id),
+    FOREIGN KEY (assessment_id) REFERENCES readiness_assessments(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS development_responses (
+    assessment_id INTEGER NOT NULL,
+    question_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'not_started',
+    response_text TEXT NOT NULL DEFAULT '',
+    owner TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (assessment_id, question_id),
+    FOREIGN KEY (assessment_id) REFERENCES readiness_assessments(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_readiness_responses_assessment
+    ON readiness_responses(assessment_id);
+CREATE INDEX IF NOT EXISTS idx_development_responses_assessment
+    ON development_responses(assessment_id);
 """
 
 
@@ -75,6 +106,7 @@ def get_conn() -> sqlite3.Connection:
             _conn = sqlite3.connect(str(config.DB_PATH), check_same_thread=False)
             _conn.row_factory = sqlite3.Row
             _conn.execute("PRAGMA journal_mode=WAL")
+            _conn.execute("PRAGMA foreign_keys=ON")
             _conn.executescript(SCHEMA)
             _conn_path = config.DB_PATH
         return _conn

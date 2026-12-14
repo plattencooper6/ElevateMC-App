@@ -3,6 +3,7 @@
 A private, on-device desktop workspace for Word, Excel and PDF files. Elevate MC runs as a native Windows app, searches your real OneDrive or Google Drive folder, and uses local AI on your own laptop.
 
 - **Native desktop app** — a fast pywebview window using the built-in Windows WebView2 runtime. No browser tab and no terminal.
+- **AI Readiness** — a client-facing decision register with 19 readiness questions across sector, organisation and team levels plus 27 development questions across six foundations. Stage thresholds, gap actions, local AI explanations and a 30–60–90 day plan are optional; every answer saves locally.
 - **OneDrive, Google Drive or Demo Workspace** — auto-detects common folders, remembers your choice, and never writes app data or demo files into a real cloud drive.
 - **Active Work Radar** — ranks the files you are most likely working on from recent saves, opens, edits and Office lock files.
 - **Search** — instant full-text search across every Word paragraph, Excel row and PDF page. Works fully offline without AI.
@@ -96,6 +97,7 @@ This runs the tests, builds `dist\ElevateMC\`, creates `dist\ElevateMC-Windows.z
 - `app/config.py` — PyInstaller-safe paths, settings, provider detection and switching.
 - `app/main.py` — FastAPI routes, including storage and Local AI controls.
 - `app/services/indexer.py` — search index, file watcher and Active Work Radar.
+- `app/services/readiness.py` — AI Readiness schema, local assessments, thresholds, gap actions and `.xlsx` export.
 - `app/services/ai_engine.py` — local Ollama client, silent start, install and model-download progress.
 - `app/services/conflict_stitcher.py` — three-way PC/phone merge.
 - `app/storage/` — folder storage provider and Version Recovery snapshots.

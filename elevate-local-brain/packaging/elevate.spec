@@ -14,6 +14,7 @@ ROOT = Path(SPECPATH).resolve().parent
 datas = [
     (str(ROOT / "app" / "static"), "app/static"),
     (str(ROOT / "assets"), "assets"),
+    (str(ROOT / "data" / "readiness_schema.json"), "data"),
 ]
 binaries = []
 hiddenimports = [
@@ -22,6 +23,7 @@ hiddenimports = [
     "app.storage.local_onedrive",
     "app.services.conflict_stitcher",
     "app.services.indexer",
+    "app.services.readiness",
     "app.services.seed_demo",
     "app.parsers.docx_handler",
     "app.parsers.pdf_handler",

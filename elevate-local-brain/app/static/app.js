@@ -159,13 +159,15 @@ setSidebar(false);
 /* ============================================================ router */
 const routes = {};
 function route() {
-  const hash = location.hash.slice(1) || "home";
+  const hash = location.hash.slice(1) || "readiness";
   const [path, qs] = hash.split("?");
-  const [name, id] = path.split("/");
+  const parts = path.split("/");
+  const name = parts[0] || "readiness";
+  const id = parts.slice(1).join("/");
   const params = new URLSearchParams(qs || "");
   const navName = { doc: "files", conflict: "settings" }[name] || (["conflicts", "vault", "audit"].includes(name) ? "settings" : name);
   $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.route === navName));
-  const fn = routes[name] || routes.home;
+  const fn = routes[name] || routes.readiness;
   main.scrollTop = 0;
   fn(id, params);
 }
@@ -229,6 +231,1055 @@ async function openInOffice(id) {
   try { await api(`/api/docs/${id}/open`, { method: "POST" }); toast("Opening in your desktop app…", "ok"); }
   catch (e) { toast(esc(e.message), "bad"); }
 }
+
+/* ============================================================ AI readiness */
+const RW_STEPS = [
+  ["setup", "Setup"],
+  ["readiness", "Readiness"],
+  ["development", "Development"],
+  ["summary", "Summary"],
+];
+const RW_STAGE_LABELS = { pilot: "Pilot", build_at_scale: "Build at Scale", wider_rollout: "Wider Roll-out" };
+const RW_DEV_STATUSES = [
+  ["not_started", "Not Started"],
+  ["in_progress", "In Progress"],
+  ["complete", "Complete"],
+  ["na", "N/A"],
+];
+const RW_DEV_FILTERS = [
+  ["all", "All"],
+  ["must", "Must-Have Before Pilot"],
+  ["partly", "Partly Before / During Pilot"],
+  ["later", "Can Wait Until After Pilot"],
+];
+const RW_STATUS_LABELS = { draft: "Draft", in_progress: "In progress", complete: "Complete" };
+const RW = {
+  schema: null, assessments: [], id: null, data: null, tab: "readiness", level: 0,
+  devFilter: "all", explanations: {}, plan: null, planError: "", printAfterSummary: false,
+  timers: new Map(), chains: new Map(),
+};
+
+async function rwLoadSchema() {
+  if (!RW.schema) RW.schema = await api("/api/readiness/schema");
+  return RW.schema;
+}
+const rwStage = () => RW.data?.assessment?.target_stage || "pilot";
+const rwStageLabel = () => RW_STAGE_LABELS[rwStage()] || "Pilot";
+const rwMin = (q) => q.minimum_scores?.[rwStage()] ?? null;
+const rwQuestions = () => RW.schema?.readiness_questions || [];
+const rwDevelopment = () => RW.schema?.development_questions || [];
+function rwResp(qid) { return (RW.data.readiness_responses[qid] ||= { score: null, notes: "" }); }
+function rwDev(qid) { return (RW.data.development_responses[qid] ||= { status: "not_started", response_text: "", owner: "" }); }
+function rwQuestion(qid) { return rwQuestions().find((q) => q.id === qid); }
+function rwAnswered() { return rwQuestions().filter((q) => rwResp(q.id).score != null).length; }
+function rwDevDone() { return rwDevelopment().filter((q) => ["complete", "na"].includes(rwDev(q.id).status)).length; }
+function rwOption(option, index) {
+  const match = String(option ?? "").match(/^\s*(\d)\s*[–—−-]\s*(.*)$/);
+  return match ? { score: Number(match[1]), text: match[2] } : { score: index + 1, text: String(option ?? "") };
+}
+function rwDevBucket(q) {
+  if (q.required_before_pilot === "Yes") return "must";
+  if (q.can_be_developed_after_pilot === "Yes") return "later";
+  return "partly";
+}
+function rwDevBadge(q) {
+  const bucket = rwDevBucket(q);
+  if (bucket === "must") return ['must', "Must-have before pilot"];
+  if (bucket === "later") return ['later', "Can wait until after pilot"];
+  return ['partly', "Partly before / during pilot"];
+}
+const rwText = (value) => esc(value ?? "").replace(/\n/g, "<br>");
+const rwStepMeta = () => ({
+  setup: rwStageLabel(),
+  readiness: `${rwAnswered()}/${rwQuestions().length}`,
+  development: `${rwDevDone()}/${rwDevelopment().length}`,
+  summary: `${RW.data?.summary?.counts?.actions ?? 0} actions`,
+});
+
+function rwSaveState(label, kind = "saved") {
+  const el = $("#rw-save");
+  if (!el) return;
+  el.className = `rw-save ${kind}`;
+  el.innerHTML = `<i></i>${esc(label)}`;
+}
+function rwStatusClass(status) {
+  return status === "complete" ? "ok" : status === "in_progress" ? "warn" : "";
+}
+function rwApplySummary(summary) {
+  if (!summary || !RW.data) return;
+  RW.data.summary = summary;
+  const a = RW.data.assessment;
+  if (summary.assessment_status) {
+    a.status = summary.assessment_status;
+    a.status_label = RW_STATUS_LABELS[a.status] || a.status_label;
+  }
+  if (summary.updated_at) a.updated_at = summary.updated_at;
+  const statusEl = $("[data-rw-status]");
+  if (statusEl) {
+    statusEl.textContent = a.status_label || RW_STATUS_LABELS[a.status] || "Draft";
+    statusEl.className = `tag ${rwStatusClass(a.status)}`;
+  }
+  const updated = $("[data-rw-updated]");
+  if (updated) updated.textContent = `Updated ${fmtIso(a.updated_at)}`;
+  const meta = $('[data-step-meta="summary"]');
+  if (meta) meta.textContent = `${summary.counts?.actions ?? 0} actions`;
+}
+async function rwExport() {
+  if (!RW.id) return;
+  await rwSettleSaves();
+  const link = document.createElement("a");
+  link.href = `/api/readiness/${RW.id}/export/xlsx`;
+  link.download = "";
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+function rwBindExport(root = document) {
+  $$("[data-rw-export]", root).forEach((link) => link.addEventListener("click", (e) => {
+    e.preventDefault();
+    void rwExport();
+  }));
+}
+function rwQueue(key, fn, ms = 450) {
+  const prev = RW.timers.get(key);
+  if (prev) clearTimeout(prev.timer);
+  const entry = { fn, timer: setTimeout(() => { RW.timers.delete(key); void fn(); }, ms) };
+  RW.timers.set(key, entry);
+}
+function rwFlush(key) {
+  const entry = RW.timers.get(key);
+  if (!entry) return;
+  clearTimeout(entry.timer);
+  RW.timers.delete(key);
+  void entry.fn();
+}
+function rwFlushAll() { [...RW.timers.keys()].forEach(rwFlush); }
+function rwEnqueue(key, fn) {
+  const prev = RW.chains.get(key) || Promise.resolve();
+  const next = prev.catch(() => {}).then(fn);
+  RW.chains.set(key, next);
+  return next;
+}
+async function rwSettleSaves() {
+  rwFlushAll();
+  await Promise.allSettled([...RW.chains.values()]);
+}
+
+async function rwDashboard() {
+  await rwSettleSaves();
+  let list;
+  try { list = await api("/api/readiness"); }
+  catch (e) { main.innerHTML = `<div class="view"><div class="card empty"><b>Could not load assessments.</b><div class="muted small" style="margin-top:6px">${esc(e.message)}</div></div></div>`; return; }
+  RW.assessments = list;
+  const inProgress = list.filter((a) => a.status !== "complete").length;
+  const complete = list.filter((a) => a.status === "complete").length;
+  const answers = list.reduce((n, a) => n + (a.readiness_answered || 0), 0);
+  const cards = list.length ? list.map((a) => `
+    <article class="card rw-assessment" data-id="${a.id}">
+      <div class="row" style="align-items:flex-start">
+        <div class="rw-avatar">${esc((a.client_name || "A").trim().charAt(0).toUpperCase())}</div>
+        <div style="flex:1;min-width:0">
+          <h3>${esc(a.client_name || "Untitled client")}</h3>
+          <div class="muted small">${esc(a.project_name || "Untitled assessment")}</div>
+        </div>
+        <span class="tag ${a.status === "complete" ? "ok" : a.status === "in_progress" ? "warn" : ""}">${esc(a.status_label)}</span>
+      </div>
+      <div class="row wrap rw-assessment-meta">
+        <span class="tag">${esc(a.stage_label)}</span>
+        <span class="muted small">Updated ${esc(fmtIso(a.updated_at))}</span>
+      </div>
+      <div class="rw-meter-group">
+        <div class="rw-meter-row"><span>Readiness</span><b>${a.readiness_answered}/${a.readiness_total}</b></div>
+        <div class="rw-meter"><i style="width:${a.readiness_percent}%"></i></div>
+        <div class="rw-meter-row"><span>Development</span><b>${a.development_done}/${a.development_total}</b></div>
+        <div class="rw-meter"><i style="width:${a.development_percent}%"></i></div>
+      </div>
+      <div class="row wrap rw-assessment-actions">
+        <button class="btn sm primary" data-resume>Resume</button>
+        <button class="btn sm" data-duplicate>Duplicate</button>
+        <span class="spacer"></span>
+        <button class="btn sm ghost danger" data-delete>Delete</button>
+      </div>
+    </article>`).join("") : `<div class="card rw-empty">
+      <h2>No assessments yet</h2>
+      <p>Start with a client, use case and target stage. The register will guide the conversation and save every answer on this PC.</p>
+      <button class="btn primary" data-new-assessment>New Assessment</button>
+    </div>`;
+
+  main.innerHTML = `<div class="view rw-view">
+    <section class="rw-hero">
+      <div>
+        <span class="rw-eyebrow">AI Readiness Decision Register</span>
+        <h1>Know what must be true before the next AI move.</h1>
+        <p>Run a structured client conversation across 19 readiness and 27 development questions. Scores, thresholds, gaps and actions are saved locally and export to the same decision register you already use.</p>
+        <div class="row wrap">
+          <button class="btn primary" data-new-assessment>New Assessment</button>
+          <button class="btn" id="rw-go-documents">Open Documents</button>
+        </div>
+      </div>
+      <div class="rw-hero-mark" aria-hidden="true">${icons.shield}<span>100%<br><small>on-device</small></span></div>
+    </section>
+    <div class="grid cols-4 rw-stats">
+      <div class="card stat"><div class="stat-icon">${icons.doc}</div><div><div class="stat-val">${list.length}</div><div class="stat-lbl">Saved assessments</div></div></div>
+      <div class="card stat"><div class="stat-icon">${icons.restore}</div><div><div class="stat-val">${inProgress}</div><div class="stat-lbl">In progress</div></div></div>
+      <div class="card stat"><div class="stat-icon">${icons.shield}</div><div><div class="stat-val">${complete}</div><div class="stat-lbl">Complete</div></div></div>
+      <div class="card stat"><div class="stat-icon">${icons.spark}</div><div><div class="stat-val">${answers}</div><div class="stat-lbl">Readiness answers logged</div></div></div>
+    </div>
+    <div class="view-head" style="margin-top:26px"><div><h2>Saved assessments</h2><p>Resume a conversation, duplicate a baseline for another client, or export a completed decision register.</p></div></div>
+    <div class="rw-assessments">${cards}</div>
+  </div>`;
+  $$("[data-new-assessment]").forEach((b) => b.onclick = () => go("readiness/new"));
+  $("#rw-go-documents").onclick = () => go("files");
+  $$(".rw-assessment").forEach((card) => {
+    const id = Number(card.dataset.id);
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("[data-resume], [data-duplicate], [data-delete]")) return;
+      go(`readiness/${id}`);
+    });
+    $("[data-resume]", card).onclick = () => go(`readiness/${id}`);
+    $("[data-duplicate]", card).onclick = (e) => rwDuplicate(id, e.currentTarget);
+    $("[data-delete]", card).onclick = (e) => rwDelete(id, e.currentTarget);
+  });
+}
+
+async function rwDuplicate(id, btn) {
+  await busy(btn, async () => {
+    try {
+      const r = await api(`/api/readiness/${id}/duplicate`, { method: "POST" });
+      toast(`<b>Assessment duplicated.</b> ${esc(r.assessment.project_name)} is ready to edit.`, "ok");
+      await rwDashboard();
+    } catch (e) { toast(esc(e.message), "bad"); }
+  });
+}
+
+async function rwDelete(id, btn) {
+  const a = RW.assessments.find((item) => item.id === id);
+  if (!(await confirmBox("Delete this assessment?",
+    `Delete <b>${esc(a?.client_name || "this assessment")}</b> and every readiness and development response? This cannot be undone.`,
+    "Delete assessment"))) return;
+  await busy(btn, async () => {
+    try {
+      await api(`/api/readiness/${id}`, { method: "DELETE" });
+      toast("Assessment deleted.", "ok");
+      await rwDashboard();
+    } catch (e) { toast(esc(e.message), "bad"); }
+  });
+}
+
+function rwStageCards(selected) {
+  return `<div class="rw-stage-options">${(RW.schema?.stages || []).map((stage) => `
+    <label class="rw-stage-card ${stage.id === selected ? "on" : ""}">
+      <input type="radio" name="target_stage" value="${esc(stage.id)}" ${stage.id === selected ? "checked" : ""}>
+      <span class="rw-stage-copy"><b>${esc(stage.label)}</b><small>${esc(stage.description)}</small></span>
+    </label>`).join("")}</div>`;
+}
+
+function rwSetupFields(assessment = {}) {
+  return `<div class="rw-field-grid">
+      <div><label class="field" for="rw-client">Client / organisation *</label>
+        <input class="input" id="rw-client" name="client_name" required value="${esc(assessment.client_name || "")}" placeholder="e.g. SA Water"></div>
+      <div><label class="field" for="rw-project">Use case / project *</label>
+        <input class="input" id="rw-project" name="project_name" required value="${esc(assessment.project_name || "")}" placeholder="e.g. Berth scheduling assistant"></div>
+      <div><label class="field" for="rw-consultant">Consultant</label>
+        <input class="input" id="rw-consultant" name="consultant_name" value="${esc(assessment.consultant_name || "")}" placeholder="Your name"></div>
+    </div>
+    <div class="rw-field-block"><label class="field">Target stage</label>
+      <p class="muted small" style="margin:-2px 0 10px">The stage sets the minimum score for every readiness question. You can change it later.</p>
+      ${rwStageCards(assessment.target_stage || "pilot")}
+    </div>`;
+}
+
+function rwBindStageCards(root) {
+  $$(".rw-stage-card input", root).forEach((input) => input.onchange = () => {
+    $$(".rw-stage-card", root).forEach((card) => card.classList.toggle("on", $("input", card).checked));
+  });
+}
+
+function rwSetupData(form) {
+  const fd = new FormData(form);
+  return {
+    client_name: String(fd.get("client_name") || "").trim(),
+    project_name: String(fd.get("project_name") || "").trim(),
+    consultant_name: String(fd.get("consultant_name") || "").trim(),
+    target_stage: String(fd.get("target_stage") || "pilot"),
+  };
+}
+
+async function rwSetupNew() {
+  await rwSettleSaves();
+  try { await rwLoadSchema(); }
+  catch (e) {
+    main.innerHTML = `<div class="view"><div class="card empty"><b>Could not load the readiness schema.</b>
+      <div class="muted small" style="margin-top:6px">${esc(e.message)}</div></div></div>`;
+    return;
+  }
+  main.innerHTML = `<div class="view rw-new-view">
+    <div class="rw-crumb"><a href="#readiness">← All assessments</a></div>
+    <div class="view-head"><div><span class="rw-eyebrow">Step 0 · Setup</span><h1>New AI Readiness assessment</h1>
+      <p>Set the context for the conversation. Everything is saved on this PC and stays editable.</p></div></div>
+    <form class="card card-pad rw-setup-card" id="rw-setup-form">
+      ${rwSetupFields({})}
+      <div class="row wrap rw-form-actions">
+        <button class="btn" type="button" id="rw-setup-cancel">Cancel</button>
+        <span class="spacer"></span>
+        <button class="btn primary" type="submit" data-busy="Creating…">Start assessment</button>
+      </div>
+    </form>
+    <p class="subtle-note" style="margin-top:14px">The register is a decision aid, not an audit. Use consultant notes to capture the evidence behind each score.</p>
+  </div>`;
+  rwBindStageCards(main);
+  $("#rw-setup-cancel").onclick = () => go("readiness");
+  $("#rw-setup-form").onsubmit = (e) => {
+    e.preventDefault();
+    const btn = e.submitter || $("#rw-setup-form button[type=submit]");
+    busy(btn, async () => {
+      try {
+        const r = await api("/api/readiness", { method: "POST", body: rwSetupData(e.currentTarget) });
+        toast("Assessment created. Start with readiness.", "ok");
+        go(`readiness/${r.assessment.id}?step=readiness`);
+      } catch (err) { toast(esc(err.message), "bad"); }
+    });
+  };
+}
+
+async function rwAssessment(id, params) {
+  await rwSettleSaves();
+  params = params || new URLSearchParams();
+  const changed = RW.id !== id;
+  let data;
+  try {
+    const [detail] = await Promise.all([api(`/api/readiness/${id}`), rwLoadSchema()]);
+    data = detail;
+  } catch (e) {
+    main.innerHTML = `<div class="view"><div class="card empty"><h2>Assessment not found</h2>
+      <p class="muted">${esc(e.message)}</p><a class="btn" href="#readiness">Back to all assessments</a></div></div>`;
+    return;
+  }
+  RW.id = id;
+  RW.data = data;
+  if (changed) {
+    RW.explanations = {};
+    RW.plan = null;
+    RW.planError = "";
+  }
+  const requested = params.get("step");
+  RW.tab = RW_STEPS.some(([key]) => key === requested) ? requested : "readiness";
+  if (RW.tab !== "summary") RW.printAfterSummary = false;
+  if (params.has("level")) {
+    RW.level = Math.max(0, Math.min((RW.schema.readiness_levels || []).length - 1, Number(params.get("level")) || 0));
+  } else if (changed) {
+    const levels = RW.schema.readiness_levels || [];
+    const first = levels.findIndex((level) => level.questions.some((q) => rwResp(q.id).score == null));
+    RW.level = first >= 0 ? first : 0;
+  }
+  rwRenderShell();
+}
+
+function rwRenderShell() {
+  const a = RW.data.assessment;
+  const labels = rwStepMeta();
+  main.innerHTML = `<div class="view rw-view">
+    <div class="rw-print-only rw-print-head">
+      <div class="rw-print-brand">Elevate MC · AI Readiness Decision Register</div>
+      <h1>${esc(a.client_name || "Untitled client")}</h1>
+      <p>${esc(a.project_name || "Untitled assessment")} · ${esc(a.stage_label || rwStageLabel())} · ${esc(fmtIso(new Date().toISOString()))}</p>
+    </div>
+    <div class="rw-crumb no-print"><a href="#readiness">← All assessments</a></div>
+    <div class="rw-title-row">
+      <div style="min-width:0">
+        <div class="rw-eyebrow">AI Readiness assessment</div>
+        <h1>${esc(a.client_name || "Untitled client")}</h1>
+        <p class="rw-title-meta">${esc(a.project_name || "Untitled assessment")} · <span class="tag">${esc(a.stage_label || rwStageLabel())}</span>
+          <span class="tag ${rwStatusClass(a.status)}" data-rw-status>${esc(a.status_label || RW_STATUS_LABELS[a.status] || "Draft")}</span>
+          <span class="muted small" data-rw-updated>Updated ${esc(fmtIso(a.updated_at))}</span></p>
+      </div>
+      <div class="row wrap rw-title-actions no-print">
+        <span class="rw-save saved" id="rw-save"><i></i>All changes saved</span>
+        <a class="btn sm" data-rw-export href="/api/readiness/${RW.id}/export/xlsx" download>${icons.dl} Export .xlsx</a>
+        <button class="btn sm" id="rw-print">Print summary</button>
+      </div>
+    </div>
+    <div class="rw-stepper no-print" id="rw-stepper" role="tablist" aria-label="Assessment steps">
+      ${RW_STEPS.map(([key, label], index) => `<button class="rw-step ${RW.tab === key ? "active" : ""}" data-step="${key}" role="tab" aria-selected="${RW.tab === key}">
+        <span class="rw-step-num">${index}</span><span class="rw-step-copy"><b>${label}</b><small data-step-meta="${key}">${esc(labels[key])}</small></span>
+      </button>`).join("")}
+    </div>
+    <div id="rw-body"></div>
+  </div>`;
+  $("#rw-stepper").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-step]");
+    if (!btn || btn.dataset.step === RW.tab) return;
+    rwFlushAll();
+    go(`readiness/${RW.id}?step=${btn.dataset.step}`);
+  });
+  $("#rw-print").onclick = () => rwPrint();
+  rwBindExport(main);
+  rwRenderBody();
+}
+
+function rwRenderBody() {
+  const body = $("#rw-body");
+  if (!body) return;
+  rwFlushAll();
+  if (RW.tab === "setup") return rwRenderSetup(body);
+  if (RW.tab === "development") return rwRenderDevelopment(body);
+  if (RW.tab === "summary") return void rwRenderSummary(body);
+  return rwRenderReadiness(body);
+}
+
+function rwPrint() {
+  rwFlushAll();
+  if (RW.tab === "summary") { window.print(); return; }
+  RW.printAfterSummary = true;
+  go(`readiness/${RW.id}?step=summary`);
+}
+
+/* ------------------------------------------------------------ setup step */
+function rwRenderSetup(body) {
+  const a = RW.data.assessment;
+  body.innerHTML = `<form class="card card-pad rw-setup-card" id="rw-setup-form">
+    <div class="rw-panel-intro"><span class="rw-eyebrow">Step 0</span><h2>Assessment context</h2>
+      <p class="muted small">Client, use case and target stage drive the thresholds, verdict and action plan.</p></div>
+    ${rwSetupFields(a)}
+    <div class="row wrap rw-form-actions">
+      <button class="btn" type="button" id="rw-setup-back">Back</button>
+      <span class="spacer"></span>
+      <button class="btn primary" type="submit" data-busy="Saving…">Save &amp; continue</button>
+    </div>
+  </form>`;
+  rwBindStageCards(body);
+  $("#rw-setup-back").onclick = () => go(`readiness/${RW.id}?step=readiness`);
+  $("#rw-setup-form").onsubmit = (e) => {
+    e.preventDefault();
+    const btn = e.submitter || $("#rw-setup-form button[type=submit]");
+    busy(btn, async () => {
+      try {
+        const r = await api(`/api/readiness/${RW.id}`, { method: "PATCH", body: rwSetupData(e.currentTarget) });
+        RW.data = r;
+        RW.explanations = {};
+        rwApplySummary(r.summary);
+        toast("Assessment context saved.", "ok");
+        go(`readiness/${RW.id}?step=readiness`);
+      } catch (err) { toast(esc(err.message), "bad"); }
+    });
+  };
+}
+
+/* ------------------------------------------------------------ readiness step */
+function rwUpdateReadinessChrome() {
+  const total = rwQuestions().length;
+  const answered = rwAnswered();
+  const percent = total ? Math.round((answered / total) * 100) : 0;
+  $$("[data-rw-readiness-count]").forEach((el) => { el.textContent = `${answered} of ${total} answered`; });
+  $$("[data-rw-readiness-bar]").forEach((el) => { el.style.width = `${percent}%`; });
+  $$("[data-rw-readiness-pct]").forEach((el) => { el.textContent = `${percent}%`; });
+  const active = (RW.schema.readiness_levels || [])[RW.level];
+  if (active) {
+    const scored = $(`[data-rw-level-scored="${active.id}"]`);
+    if (scored) scored.textContent = `${active.questions.filter((q) => rwResp(q.id).score != null).length} of ${active.questions.length} scored in this level`;
+  }
+  $$("[data-rw-level-count]").forEach((el) => {
+    const level = (RW.schema.readiness_levels || []).find((item) => item.id === el.dataset.rwLevelCount);
+    if (!level) return;
+    const count = level.questions.filter((q) => rwResp(q.id).score != null).length;
+    el.textContent = `${count}/${level.questions.length}`;
+    el.closest(".rw-level-btn")?.classList.toggle("complete", count === level.questions.length);
+  });
+  const meta = $(`[data-step-meta="readiness"]`);
+  if (meta) meta.textContent = `${answered}/${total}`;
+}
+
+function rwQuestionCard(q) {
+  const min = rwMin(q);
+  const rec = rwResp(q.id);
+  const score = rec.score;
+  const priority = q.pre_pilot_priority || "Low";
+  const state = min == null ? "not-required" : score == null ? "unanswered" : Number(score) >= Number(min) ? "pass" : "fail";
+  const explanation = RW.explanations[q.id];
+  return `<article class="rw-question ${state}" data-q="${esc(q.id)}" id="rwq-${esc(q.id)}">
+    <div class="rw-question-head">
+      <span class="rw-qnum">${esc(q.id)}</span>
+      <div style="flex:1;min-width:0">
+        <h3>${esc(q.question)}</h3>
+        <div class="row wrap rw-qmeta">
+          <span class="rw-badge priority-${esc(priority.toLowerCase())}">Pre-Pilot priority · ${esc(priority)}</span>
+          ${min == null
+            ? `<span class="rw-badge neutral">No minimum for ${esc(rwStageLabel())}</span>`
+            : `<span class="rw-badge ${state}">${esc(rwStageLabel())} minimum ${min}${score == null ? "" : Number(score) >= Number(min) ? " · met" : " · below"}</span>`}
+        </div>
+      </div>
+      <button type="button" class="btn sm ghost rw-ai no-print" data-explain="${esc(q.id)}">${icons.spark} Explain in plain English</button>
+    </div>
+    <div class="rw-options">
+      ${(q.options || []).map((option, index) => {
+        const parsed = rwOption(option, index);
+        return `<button type="button" class="rw-option ${Number(score) === parsed.score ? "on" : ""}" data-score="${parsed.score}" aria-pressed="${Number(score) === parsed.score}">
+          <span class="rw-opt-num">${parsed.score}</span><span class="rw-opt-text">${esc(parsed.text)}</span>
+        </button>`;
+      }).join("")}
+    </div>
+    <div class="rw-explain-wrap">${explanation ? rwExplainHtml(q.id) : ""}</div>
+    <label class="field rw-notes-label" for="rw-notes-${esc(q.id)}">Consultant notes</label>
+    <textarea class="textarea rw-notes" id="rw-notes-${esc(q.id)}" rows="2" data-notes="${esc(q.id)}" placeholder="Evidence, caveats or follow-up actions…">${esc(rec.notes)}</textarea>
+  </article>`;
+}
+
+function rwExplainHtml(qid) {
+  const ex = RW.explanations[qid];
+  if (!ex) return "";
+  return `<div class="rw-explain">
+    <div class="rw-explain-head"><b>${icons.spark} In plain English</b>
+      <button type="button" class="btn sm ghost" data-close-explain="${esc(qid)}" aria-label="Hide explanation">✕</button></div>
+    <p>${rwText(ex.explanation)}</p>
+    <div class="rw-example"><b>Practical example</b><span>${rwText(ex.example)}</span></div>
+  </div>`;
+}
+
+function rwRefreshQuestion(qid) {
+  const el = document.getElementById(`rwq-${qid}`);
+  const q = rwQuestion(qid);
+  if (!el || !q) return;
+  el.outerHTML = rwQuestionCard(q);
+  rwUpdateReadinessChrome();
+}
+
+function rwRenderReadiness(body) {
+  const levels = RW.schema.readiness_levels || [];
+  RW.level = Math.max(0, Math.min(levels.length - 1, RW.level));
+  const active = levels[RW.level];
+  const total = rwQuestions().length;
+  const answered = rwAnswered();
+  const percent = total ? Math.round((answered / total) * 100) : 0;
+  body.innerHTML = `
+    <div class="rw-progress-card">
+      <div class="row wrap"><div><b>Readiness progress</b><div class="muted small" data-rw-readiness-count>${answered} of ${total} answered</div></div>
+        <span class="spacer"></span><span class="rw-progress-pct" data-rw-readiness-pct>${percent}%</span></div>
+      <div class="rw-meter lg"><i data-rw-readiness-bar style="width:${percent}%"></i></div>
+    </div>
+    <div class="rw-levels" role="tablist" aria-label="Readiness levels">
+      ${levels.map((level, index) => {
+        const count = level.questions.filter((q) => rwResp(q.id).score != null).length;
+        return `<button class="rw-level-btn ${index === RW.level ? "active" : ""} ${count === level.questions.length ? "complete" : ""}" data-level="${index}" role="tab" aria-selected="${index === RW.level}">
+          <span class="rw-level-num">${esc(level.id)}</span>
+          <span class="rw-level-copy"><b>${esc(level.short_name || level.name)}</b><small>${esc(level.name)}</small></span>
+          <span class="rw-level-count" data-rw-level-count="${esc(level.id)}">${count}/${level.questions.length}</span>
+        </button>`;
+      }).join("")}
+    </div>
+    <section class="card rw-section">
+      <header class="rw-section-head">
+        <div class="row wrap"><span class="rw-level-kicker">Level ${esc(active.id)}</span><h2>${esc(active.name)}</h2></div>
+        <p>${esc(active.description || active.heading || "")}</p>
+        <div class="muted small">Score the question against the scale, then record the evidence. Scores save automatically.</div>
+      </header>
+      <div class="rw-questions" id="rw-questions">${active.questions.map(rwQuestionCard).join("")}</div>
+      <footer class="rw-section-foot no-print">
+        <button class="btn" id="rw-prev" ${RW.level === 0 ? "disabled" : ""}>← Previous level</button>
+        <span class="spacer"></span>
+        <span class="muted small" data-rw-level-scored="${esc(active.id)}">${active.questions.filter((q) => rwResp(q.id).score != null).length} of ${active.questions.length} scored in this level</span>
+        <button class="btn primary" id="rw-next">${RW.level === levels.length - 1 ? "Continue to development" : "Next level →"}</button>
+      </footer>
+    </section>`;
+  $$(".rw-level-btn", body).forEach((btn) => btn.onclick = () => {
+    rwFlushAll();
+    RW.level = Number(btn.dataset.level);
+    rwRenderReadiness(body);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  });
+  $("#rw-prev").onclick = () => {
+    if (RW.level === 0) return;
+    rwFlushAll();
+    RW.level -= 1;
+    rwRenderReadiness(body);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  $("#rw-next").onclick = () => {
+    rwFlushAll();
+    if (RW.level === levels.length - 1) go(`readiness/${RW.id}?step=development`);
+    else { RW.level += 1; rwRenderReadiness(body); window.scrollTo({ top: 0, behavior: "smooth" }); }
+  };
+  rwBindReadinessEvents();
+}
+
+function rwBindReadinessEvents() {
+  const root = $("#rw-questions");
+  if (!root) return;
+  root.addEventListener("click", (e) => {
+    const option = e.target.closest("[data-score]");
+    if (option) {
+      const card = option.closest(".rw-question");
+      rwSetScore(card.dataset.q, Number(option.dataset.score));
+      return;
+    }
+    const explain = e.target.closest("[data-explain]");
+    if (explain) { void rwExplain(explain.dataset.explain); return; }
+    const close = e.target.closest("[data-close-explain]");
+    if (close) {
+      const wrap = close.closest(".rw-explain-wrap");
+      if (wrap) wrap.innerHTML = "";
+    }
+  });
+  root.addEventListener("input", (e) => {
+    const ta = e.target.closest("[data-notes]");
+    if (!ta) return;
+    const qid = ta.dataset.notes, id = RW.id;
+    rwResp(qid).notes = ta.value;
+    rwSaveState("Saving…", "saving");
+    rwQueue(`rnotes:${id}:${qid}`, () => rwSaveReadinessNotes(id, qid), 500);
+  });
+  root.addEventListener("focusout", (e) => {
+    const ta = e.target.closest("[data-notes]");
+    if (ta) rwFlush(`rnotes:${RW.id}:${ta.dataset.notes}`);
+  });
+}
+
+function rwSetScore(qid, score) {
+  const rec = rwResp(qid);
+  const previous = rec.score;
+  const id = RW.id;
+  rec.score = score;
+  rwRefreshQuestion(qid);
+  rwSaveState("Saving…", "saving");
+  rwEnqueue(`r:${id}:${qid}`, async () => {
+    try {
+      const r = await api(`/api/readiness/${id}/responses/${encodeURIComponent(qid)}`, { method: "PUT", body: { score } });
+      if (RW.id !== id) return;
+      rwApplySummary(r.summary);
+      rwSaveState("Saved just now", "saved");
+      rwUpdateReadinessChrome();
+    } catch (e) {
+      if (RW.id !== id) return;
+      const current = rwResp(qid);
+      if (current.score === score) {
+        current.score = previous;
+        rwRefreshQuestion(qid);
+      }
+      rwSaveState("Couldn't save", "bad");
+      toast(`<b>Could not save score.</b> ${esc(e.message)}`, "bad");
+    }
+  });
+}
+
+function rwSaveReadinessNotes(id, qid) {
+  const notes = rwResp(qid).notes;
+  return rwEnqueue(`r:${id}:${qid}`, async () => {
+    try {
+      const r = await api(`/api/readiness/${id}/responses/${encodeURIComponent(qid)}`, { method: "PUT", body: { notes } });
+      if (RW.id !== id) return;
+      rwApplySummary(r.summary);
+      rwSaveState("Saved just now", "saved");
+    } catch (e) {
+      if (RW.id !== id) return;
+      rwSaveState("Couldn't save", "bad");
+      toast(`<b>Could not save notes.</b> ${esc(e.message)}`, "bad");
+    }
+  });
+}
+
+async function rwExplain(qid) {
+  const card = document.getElementById(`rwq-${qid}`);
+  if (!card) return;
+  const box = card.querySelector(".rw-explain-wrap");
+  if (!box) return;
+  if (RW.explanations[qid]) { box.innerHTML = rwExplainHtml(qid); return; }
+  if (box.querySelector(".rw-explain.loading")) return;
+  const id = RW.id;
+  box.innerHTML = `<div class="rw-explain loading">${spinner}<span>Asking local AI to explain this question…</span></div>`;
+  try {
+    const r = await api(`/api/readiness/${id}/explain`, { method: "POST", body: { question_id: qid } });
+    if (RW.id !== id) return;
+    RW.explanations[qid] = r;
+    const fresh = document.getElementById(`rwq-${qid}`)?.querySelector(".rw-explain-wrap");
+    if (fresh) fresh.innerHTML = rwExplainHtml(qid);
+  } catch (e) {
+    if (RW.id !== id) return;
+    const fresh = document.getElementById(`rwq-${qid}`)?.querySelector(".rw-explain-wrap");
+    if (fresh) fresh.innerHTML = `<div class="rw-explain error">
+      <div><b>${e.status === 503 ? "Local AI is offline" : "Could not get an explanation"}</b>
+        <p>${esc(e.message)}</p><p class="small">You can keep scoring manually. Nothing is blocked.</p></div>
+      <button type="button" class="btn sm" data-explain="${esc(qid)}">Try again</button></div>`;
+  }
+}
+
+/* ------------------------------------------------------------ development step */
+function rwDevCounts() {
+  const counts = { not_started: 0, in_progress: 0, complete: 0, na: 0 };
+  rwDevelopment().forEach((q) => {
+    const status = rwDev(q.id).status;
+    counts[status in counts ? status : "not_started"] += 1;
+  });
+  return counts;
+}
+
+function rwUpdateDevChrome() {
+  const counts = rwDevCounts();
+  const total = rwDevelopment().length;
+  const done = counts.complete + counts.na;
+  const percent = total ? Math.round((done / total) * 100) : 0;
+  $$("[data-rw-dev-count]").forEach((el) => { el.textContent = `${done} of ${total} complete or N/A`; });
+  $$("[data-rw-dev-bar]").forEach((el) => { el.style.width = `${percent}%`; });
+  $$("[data-rw-dev-pct]").forEach((el) => { el.textContent = `${percent}%`; });
+  $$("[data-rw-dev-tag]").forEach((el) => { el.textContent = `${counts[el.dataset.rwDevTag] ?? 0} ${el.dataset.rwDevLabel || ""}`.trim(); });
+  const meta = $(`[data-step-meta="development"]`);
+  if (meta) meta.textContent = `${done}/${total}`;
+}
+
+function rwDevStatusButtons(qid) {
+  const status = rwDev(qid).status;
+  return RW_DEV_STATUSES.map(([value, label]) => `<button type="button" class="rw-status-btn ${status === value ? "on" : ""}" data-dev-status="${value}" aria-pressed="${status === value}">${label}</button>`).join("");
+}
+
+function rwDevCard(q) {
+  const rec = rwDev(q.id);
+  const [bucket, label] = rwDevBadge(q);
+  return `<article class="rw-dev-question" data-dq="${esc(q.id)}" id="rwd-${esc(q.id)}">
+    <div class="rw-dev-head">
+      <span class="rw-qnum">${esc(q.id)}</span>
+      <div style="flex:1;min-width:0"><h3>${esc(q.question)}</h3>
+        <div class="row wrap rw-qmeta"><span class="rw-badge dev-${bucket}">${esc(label)}</span>
+          ${q.can_be_developed_during_pilot ? `<span class="rw-badge neutral">During pilot · ${esc(q.can_be_developed_during_pilot)}</span>` : ""}
+          ${q.can_be_developed_after_pilot ? `<span class="rw-badge neutral">After pilot · ${esc(q.can_be_developed_after_pilot)}</span>` : ""}
+        </div></div>
+      <div class="rw-status" role="group" aria-label="Development status">${rwDevStatusButtons(q.id)}</div>
+    </div>
+    <div class="rw-dev-fields">
+      <div><label class="field" for="rw-owner-${esc(q.id)}">Owner</label>
+        <input class="input" id="rw-owner-${esc(q.id)}" data-owner="${esc(q.id)}" value="${esc(rec.owner)}" placeholder="Name or team"></div>
+      <div><label class="field" for="rw-devtext-${esc(q.id)}">Response / evidence</label>
+        <textarea class="textarea" id="rw-devtext-${esc(q.id)}" rows="2" data-devtext="${esc(q.id)}" placeholder="What exists today, and what still needs to be done?">${esc(rec.response_text)}</textarea></div>
+    </div>
+  </article>`;
+}
+
+function rwRenderDevelopment(body) {
+  const all = rwDevelopment();
+  const counts = rwDevCounts();
+  const total = all.length;
+  const done = counts.complete + counts.na;
+  const percent = total ? Math.round((done / total) * 100) : 0;
+  const filterCounts = { all: total, must: 0, partly: 0, later: 0 };
+  all.forEach((q) => { filterCounts[rwDevBucket(q)] += 1; });
+  const filter = RW_DEV_FILTERS.some(([key]) => key === RW.devFilter) ? RW.devFilter : "all";
+  const visible = filter === "all" ? all : all.filter((q) => rwDevBucket(q) === filter);
+  const groups = (RW.schema.development_foundations || []).map((foundation) => ({
+    foundation,
+    questions: foundation.questions.filter((q) => visible.some((item) => item.id === q.id)),
+  })).filter((group) => group.questions.length);
+
+  body.innerHTML = `
+    <div class="rw-progress-card">
+      <div class="row wrap"><div><b>Development progress</b><div class="muted small" data-rw-dev-count>${done} of ${total} complete or N/A</div></div>
+        <span class="spacer"></span><span class="rw-progress-pct" data-rw-dev-pct>${percent}%</span></div>
+      <div class="rw-meter lg"><i data-rw-dev-bar style="width:${percent}%"></i></div>
+      <div class="row wrap rw-dev-summary">
+        <span class="tag ok" data-rw-dev-tag="complete" data-rw-dev-label="complete">${counts.complete} complete</span>
+        <span class="tag warn" data-rw-dev-tag="in_progress" data-rw-dev-label="in progress">${counts.in_progress} in progress</span>
+        <span class="tag" data-rw-dev-tag="not_started" data-rw-dev-label="not started">${counts.not_started} not started</span>
+        <span class="tag" data-rw-dev-tag="na" data-rw-dev-label="N/A">${counts.na} N/A</span>
+      </div>
+    </div>
+    <div class="chips rw-dev-filters" role="group" aria-label="Filter development questions">
+      ${RW_DEV_FILTERS.map(([key, label]) => `<button type="button" class="chip ${filter === key ? "on" : ""}" data-dev-filter="${key}" aria-pressed="${filter === key}">${esc(label)} <span class="rw-chip-count">${filterCounts[key]}</span></button>`).join("")}
+    </div>
+    <div class="rw-dev-list" id="rw-dev-list">
+      ${groups.length ? groups.map(({ foundation, questions }) => `<section class="card rw-dev-section">
+        <header class="rw-dev-section-head"><div><span class="rw-eyebrow">Foundation ${esc(foundation.id)}</span><h2>${esc(foundation.name)}</h2></div>
+          <span class="muted small">${questions.length} question${questions.length === 1 ? "" : "s"}</span></header>
+        ${questions.map(rwDevCard).join("")}
+      </section>`).join("") : `<div class="card empty">No development questions match this filter.</div>`}
+    </div>`;
+  $$("[data-dev-filter]", body).forEach((btn) => btn.onclick = () => {
+    rwFlushAll();
+    RW.devFilter = btn.dataset.devFilter;
+    rwRenderDevelopment(body);
+  });
+  rwBindDevelopmentEvents();
+}
+
+function rwBindDevelopmentEvents() {
+  const root = $("#rw-dev-list");
+  if (!root) return;
+  root.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-dev-status]");
+    if (!btn) return;
+    const card = btn.closest("[data-dq]");
+    rwSetDevStatus(card.dataset.dq, btn.dataset.devStatus);
+  });
+  root.addEventListener("input", (e) => {
+    const owner = e.target.closest("[data-owner]");
+    const text = e.target.closest("[data-devtext]");
+    if (!owner && !text) return;
+    const qid = (owner || text).dataset.owner || (owner || text).dataset.devtext;
+    const rec = rwDev(qid), id = RW.id;
+    if (owner) rec.owner = owner.value;
+    if (text) rec.response_text = text.value;
+    rwSaveState("Saving…", "saving");
+    rwQueue(`dev:${id}:${qid}`, () => rwSaveDevNotes(id, qid), 550);
+  });
+  root.addEventListener("focusout", (e) => {
+    const field = e.target.closest("[data-owner], [data-devtext]");
+    if (!field) return;
+    const qid = field.dataset.owner || field.dataset.devtext;
+    rwFlush(`dev:${RW.id}:${qid}`);
+  });
+}
+
+function rwPaintDevStatus(qid) {
+  const card = document.getElementById(`rwd-${qid}`);
+  if (!card) return;
+  $$("[data-dev-status]", card).forEach((btn) => {
+    const on = btn.dataset.devStatus === rwDev(qid).status;
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", String(on));
+  });
+  rwUpdateDevChrome();
+}
+
+function rwSetDevStatus(qid, status) {
+  const rec = rwDev(qid);
+  const previous = rec.status;
+  rec.status = status;
+  rwPaintDevStatus(qid);
+  rwSaveState("Saving…", "saving");
+  const id = RW.id;
+  rwEnqueue(`dev:${id}:${qid}`, async () => {
+    try {
+      const r = await api(`/api/readiness/${id}/development/${encodeURIComponent(qid)}`, { method: "PUT", body: { status } });
+      if (RW.id !== id) return;
+      rwApplySummary(r.summary);
+      rwSaveState("Saved just now", "saved");
+      rwUpdateDevChrome();
+    } catch (e) {
+      if (RW.id !== id) return;
+      if (rec.status === status) {
+        rec.status = previous;
+        rwPaintDevStatus(qid);
+      }
+      rwSaveState("Couldn't save", "bad");
+      toast(`<b>Could not save development status.</b> ${esc(e.message)}`, "bad");
+    }
+  });
+}
+
+function rwSaveDevNotes(id, qid) {
+  const rec = rwDev(qid);
+  return rwEnqueue(`dev:${id}:${qid}`, async () => {
+    try {
+      const r = await api(`/api/readiness/${id}/development/${encodeURIComponent(qid)}`, {
+        method: "PUT", body: { owner: rec.owner, response_text: rec.response_text },
+      });
+      if (RW.id !== id) return;
+      rwApplySummary(r.summary);
+      rwSaveState("Saved just now", "saved");
+      rwUpdateDevChrome();
+    } catch (e) {
+      if (RW.id !== id) return;
+      rwSaveState("Couldn't save", "bad");
+      toast(`<b>Could not save development notes.</b> ${esc(e.message)}`, "bad");
+    }
+  });
+}
+
+/* ------------------------------------------------------------ summary step */
+function rwPriorityClass(priority) {
+  const value = String(priority || "").toLowerCase();
+  if (value.includes("high") || value.includes("required")) return "high";
+  if (value.includes("medium")) return "medium";
+  return "low";
+}
+
+function rwActionRow(item, index) {
+  const owner = item.owner ? `<span class="muted small">Owner: ${esc(item.owner)}</span>` : "";
+  return `<div class="rw-action">
+    <span class="rw-action-num">${index + 1}</span>
+    <div style="flex:1;min-width:0">
+      <div class="row wrap"><b>${esc(item.title)}</b><span class="tag">${esc(item.question_id)}</span>
+        <span class="rw-badge priority-${rwPriorityClass(item.priority)}">${esc(item.priority || "Low")}</span></div>
+      <div class="muted small rw-action-detail">${esc(item.detail)} ${owner}</div>
+    </div>
+  </div>`;
+}
+
+function rwActionGroup(title, subtitle, items) {
+  if (!items.length) return "";
+  return `<section class="rw-action-group">
+    <header><div><h3>${esc(title)}</h3><p class="muted small">${esc(subtitle)}</p></div><span class="tag">${items.length}</span></header>
+    ${items.map((item, index) => rwActionRow(item, index)).join("")}
+  </section>`;
+}
+
+function rwPlanHtml() {
+  if (RW.planError) {
+    return `<div class="rw-explain error"><div><b>Could not draft the action plan</b><p>${esc(RW.planError)}</p>
+      <p class="small">Local AI is optional. The prioritised list above is complete and can be exported or printed now.</p></div>
+      <button type="button" class="btn sm" id="rw-plan-retry">Try again</button></div>`;
+  }
+  const plan = RW.plan;
+  if (!plan) return "";
+  const bucket = (title, items) => `<div class="rw-plan-col"><h4>${esc(title)}</h4>
+    ${items?.length ? `<ul>${items.map((item) => `<li>${esc(item)}</li>`).join("")}</ul>` : `<p class="muted small">Nothing specific.</p>`}</div>`;
+  return `<div class="rw-plan-result">
+    <p>${rwText(plan.summary)}</p>
+    <div class="rw-plan-grid">${bucket("First 30 days", plan.days_30)}${bucket("Days 31–60", plan.days_60)}${bucket("Days 61–90", plan.days_90)}</div>
+  </div>`;
+}
+
+async function rwRenderSummary(body) {
+  body.innerHTML = `<div class="empty">${spinner} Calculating thresholds and gaps…</div>`;
+  try {
+    const summary = await api(`/api/readiness/${RW.id}/summary`);
+    if (RW.tab !== "summary") return;
+    rwApplySummary(summary);
+    rwDrawSummary(body, summary);
+    if (RW.printAfterSummary) {
+      RW.printAfterSummary = false;
+      setTimeout(() => window.print(), 80);
+    }
+  } catch (e) {
+    RW.printAfterSummary = false;
+    body.innerHTML = `<div class="card empty"><b>Could not calculate the summary.</b><div class="muted small" style="margin-top:6px">${esc(e.message)}</div></div>`;
+  }
+}
+
+function rwDrawSummary(body, summary) {
+  const a = RW.data.assessment;
+  const verdictClass = summary.verdict === "ready" ? "ok" : summary.verdict === "gaps_to_close" ? "warn" : "bad";
+  const groups = summary.action_groups || {};
+  const actions = summary.actions || [];
+  const noActions = actions.length === 0;
+  body.innerHTML = `
+    <div class="rw-print-only rw-print-summary-head">
+      <div><b>Overall verdict</b><span>${esc(summary.verdict_label)}</span></div>
+      <div><b>Target stage</b><span>${esc(summary.stage_label)}</span></div>
+      <div><b>Readiness thresholds</b><span>${summary.readiness.passed}/${summary.readiness.required} met</span></div>
+      <div><b>Required before pilot</b><span>${summary.development.required_complete}/${summary.development.required_total} complete</span></div>
+    </div>
+    <section class="rw-verdict ${verdictClass}">
+      <div class="rw-verdict-mark">${summary.verdict === "ready" ? "✓" : summary.verdict === "gaps_to_close" ? "!" : "×"}</div>
+      <div style="flex:1;min-width:0">
+        <span class="rw-eyebrow">Verdict · ${esc(summary.stage_label)}</span>
+        <h2>${esc(summary.verdict_label)}</h2>
+        <p>${esc(summary.verdict_reason)}</p>
+      </div>
+      <div class="rw-verdict-stat"><b>${summary.readiness.passed}<small>/${summary.readiness.required}</small></b><span>thresholds met</span></div>
+    </section>
+    <div class="grid cols-4 rw-stats rw-summary-stats">
+      <div class="card stat"><div class="stat-icon">${icons.shield}</div><div><div class="stat-val">${summary.counts.critical}</div><div class="stat-lbl">High-priority gaps</div></div></div>
+      <div class="card stat"><div class="stat-icon">${icons.doc}</div><div><div class="stat-val">${summary.readiness.answered}/${summary.readiness.total}</div><div class="stat-lbl">Readiness answered</div></div></div>
+      <div class="card stat"><div class="stat-icon">${icons.restore}</div><div><div class="stat-val">${summary.development.done}/${summary.development.total}</div><div class="stat-lbl">Development done</div></div></div>
+      <div class="card stat"><div class="stat-icon">${icons.spark}</div><div><div class="stat-val">${actions.length}</div><div class="stat-lbl">Actions to close</div></div></div>
+    </div>
+    <div class="rw-summary-grid">
+      <section class="card card-pad rw-score-card">
+        <div class="row wrap"><div><h2>Readiness by level</h2><p class="muted small">Average score out of 5, with stage thresholds met.</p></div><span class="spacer"></span><span class="tag">${esc(summary.stage_label)}</span></div>
+        <div class="rw-score-list">
+          ${(summary.levels || []).map((level) => `<div class="rw-score-row">
+            <div class="rw-score-label"><b>Level ${esc(level.id)} · ${esc(level.short_name)}</b><span class="muted small">${level.passed}/${level.required} thresholds · ${level.answered}/${level.total} answered</span></div>
+            <div class="rw-meter"><i style="width:${level.average_percent}%"></i></div>
+            <div class="rw-score-value">${level.average}<small>/5</small></div>
+          </div>`).join("")}
+        </div>
+        <p class="muted small" style="margin:12px 0 0">${summary.stage === "pilot" ? "At Pilot, question 1.5 has no minimum, so 18 questions carry a threshold." : "Every readiness question carries a threshold at this stage."}</p>
+      </section>
+      <section class="card card-pad rw-dev-score-card">
+        <div class="row wrap"><div><h2>Development progress</h2><p class="muted small">Six foundations, ${summary.development.total} questions.</p></div><span class="spacer"></span><span class="rw-progress-pct">${summary.development.progress_percent}%</span></div>
+        <div class="rw-meter lg" style="margin-top:14px"><i style="width:${summary.development.progress_percent}%"></i></div>
+        <div class="rw-dev-summary" style="margin-top:12px"><span class="tag ok">${summary.development.complete} complete</span><span class="tag warn">${summary.development.in_progress} in progress</span>
+          <span class="tag">${summary.development.not_started} not started</span><span class="tag">${summary.development.na} N/A</span></div>
+        <div class="rw-dev-required"><b>${summary.development.required_complete}/${summary.development.required_total}</b>
+          <span>must-have items complete before pilot${summary.development.required_na ? ` · ${summary.development.required_na} marked N/A` : ""}</span></div>
+        ${summary.development.required_incomplete ? `<div class="rw-inline-warn">${summary.development.required_incomplete} required-before-pilot item${summary.development.required_incomplete === 1 ? " is" : "s are"} still open.</div>` : `<div class="rw-inline-ok">All must-have development items are covered.</div>`}
+      </section>
+    </div>
+    <section class="rw-actions-section">
+      <div class="view-head" style="margin-bottom:12px"><div><h2>Prioritised action list</h2>
+        <p>High-priority pre-pilot gaps come first, then other readiness thresholds, then required-before-pilot development items.</p></div></div>
+      ${noActions ? `<div class="card rw-clear"><div class="rw-verdict-mark">✓</div><div><b>No gaps to close.</b><p class="muted small">Every threshold and required development item is covered for this stage.</p></div></div>` : `
+        ${rwActionGroup("Do first · high-priority pre-pilot gaps", "These carry the greatest delivery risk. Close them before committing to the pilot.", groups.critical || [])}
+        ${rwActionGroup("Other readiness gaps", "Below the minimum for the selected stage, but not flagged high priority.", groups.readiness || [])}
+        ${rwActionGroup("Required before pilot · development", "Must-have development items that are not yet complete or marked N/A.", groups.development || [])}`}
+    </section>
+    <section class="card card-pad rw-plan no-print">
+      <div class="row wrap"><div><h2>30–60–90 day action plan</h2>
+        <p class="muted small">Optional. Local AI drafts a remediation sequence from the failed and incomplete items only.</p></div>
+        <span class="spacer"></span>
+        <button class="btn accent" id="rw-plan-btn" data-busy="Drafting locally…" ${noActions ? "disabled" : ""}>${icons.spark} Draft Action Plan</button></div>
+      <div id="rw-plan-out" style="margin-top:14px">${rwPlanHtml()}</div>
+    </section>
+    <div class="row wrap rw-summary-actions no-print">
+      <a class="btn" data-rw-export href="/api/readiness/${RW.id}/export/xlsx" download>${icons.dl} Export .xlsx</a>
+      <button class="btn" id="rw-print-bottom">Print summary</button>
+      <span class="spacer"></span>
+      ${summary.assessment_status === "complete"
+        ? `<button class="btn" id="rw-reopen">Reopen assessment</button>`
+        : `<button class="btn primary" id="rw-complete">Mark assessment complete</button>`}
+    </div>`;
+  $("#rw-print-bottom").onclick = () => window.print();
+  rwBindExport(body);
+  const planBtn = $("#rw-plan-btn");
+  if (planBtn && !noActions) planBtn.onclick = (e) => rwDraftPlan(e.currentTarget);
+  const retry = $("#rw-plan-retry");
+  if (retry) retry.onclick = () => rwDraftPlan(retry);
+  const complete = $("#rw-complete");
+  if (complete) complete.onclick = (e) => rwSetAssessmentStatus("complete", e.currentTarget);
+  const reopen = $("#rw-reopen");
+  if (reopen) reopen.onclick = (e) => rwSetAssessmentStatus("in_progress", e.currentTarget);
+}
+
+async function rwDraftPlan(btn) {
+  const id = RW.id;
+  const out = $("#rw-plan-out");
+  if (!out) return;
+  RW.planError = "";
+  out.innerHTML = `<div class="rw-explain loading">${spinner}<span>Local AI is reading the failed and incomplete items…</span></div>`;
+  await busy(btn, async () => {
+    try {
+      const r = await api(`/api/readiness/${id}/action-plan`, { method: "POST" });
+      if (RW.id !== id) return;
+      if (!r.plan) {
+        RW.plan = null;
+        const target = $("#rw-plan-out");
+        if (target) target.innerHTML = `<div class="rw-inline-ok">${esc(r.message || "No gaps to plan.")}</div>`;
+        return;
+      }
+      RW.plan = r.plan;
+      const target = $("#rw-plan-out");
+      if (target) target.innerHTML = rwPlanHtml();
+    } catch (e) {
+      if (RW.id !== id) return;
+      RW.planError = e.status === 503
+        ? "Local AI is offline. Start it in Settings, or use the prioritised list above and try again later."
+        : e.message;
+      const target = $("#rw-plan-out");
+      if (target) {
+        target.innerHTML = rwPlanHtml();
+        $("#rw-plan-retry")?.addEventListener("click", () => rwDraftPlan($("#rw-plan-retry")));
+      }
+    }
+  });
+}
+
+async function rwSetAssessmentStatus(status, btn) {
+  const id = RW.id;
+  await busy(btn, async () => {
+    try {
+      const r = await api(`/api/readiness/${id}`, { method: "PATCH", body: { status } });
+      if (RW.id !== id) return;
+      RW.data = r;
+      rwApplySummary(r.summary);
+      toast(status === "complete" ? "<b>Assessment marked complete.</b>" : "Assessment reopened.", "ok");
+      rwRenderShell();
+    } catch (e) { toast(esc(e.message), "bad"); }
+  });
+}
+
+routes.readiness = async (id, params) => {
+  if (!id) return rwDashboard();
+  if (id === "new") return rwSetupNew();
+  const numeric = Number(String(id).split("/")[0]);
+  if (!Number.isInteger(numeric) || numeric <= 0) return rwDashboard();
+  return rwAssessment(numeric, params);
+};
 
 /* ============================================================ search */
 const SEARCH_TYPES = [["all", "All"], ["docx", "Word (.docx)"], ["xlsx", "Excel (.xlsx)"], ["pdf", "PDF (.pdf)"]];
@@ -326,7 +1377,7 @@ function bindCitations(root) {
 /* ============================================================ files */
 routes.files = async () => {
   const docs = await api("/api/documents");
-  main.innerHTML = `<div class="view"><div class="view-head"><div><h1>Files</h1><p>Everything in your selected workspace. Changes on disk are re-indexed automatically.</p></div>
+  main.innerHTML = `<div class="view"><div class="view-head"><div><h1>Documents</h1><p>Everything in your selected workspace. Changes on disk are re-indexed automatically.</p></div>
     <button class="btn" id="reindex">${icons.restore} Re-index now</button></div>
     <div class="card"><table class="data"><thead><tr><th>Name</th><th>Folder</th><th>Type</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody>
     ${docs.map((d) => `<tr data-id="${d.id}" style="cursor:pointer"><td><div class="row">${fileIcon(d.ext.slice(1))}<b>${esc(d.name)}</b></div></td>
@@ -1054,6 +2105,9 @@ const ACTIVITY_LABELS = {
   workspace_switched: "Workspace", edit_proposed: "Draft edit", edit_applied: "Edit saved",
   write: "File saved", restore: "Version restored", conflict_created: "Sync conflict",
   conflict_resolved: "Conflict resolved", phone_save: "Phone save",
+  readiness_created: "Assessment created", readiness_deleted: "Assessment deleted",
+  readiness_duplicated: "Assessment duplicated", readiness_exported: "Assessment exported",
+  readiness_explained: "AI explanation", readiness_action_plan: "AI action plan",
 };
 
 function activityDetail(row) {
@@ -1076,6 +2130,12 @@ function activityText(row) {
   if (row.action === "conflict_created") return `Created a sync conflict for ${file || "a document"} and kept both copies.`;
   if (row.action === "conflict_resolved") return `Resolved a sync conflict for ${file || "a document"}.`;
   if (row.action === "phone_save") return `Received a phone save for ${file || "a document"}.`;
+  if (row.action === "readiness_created") return `Started an AI Readiness assessment for ${d.client || "a client"}${d.project ? ` · ${d.project}` : ""}.`;
+  if (row.action === "readiness_deleted") return "Deleted an AI Readiness assessment and its responses.";
+  if (row.action === "readiness_duplicated") return `Duplicated an AI Readiness assessment${d.assessment_id ? ` as #${d.assessment_id}` : ""}.`;
+  if (row.action === "readiness_exported") return "Exported a filled-in AI Readiness decision register.";
+  if (row.action === "readiness_explained") return `Asked Local AI to explain readiness question ${d.question_id || ""}.`;
+  if (row.action === "readiness_action_plan") return `Drafted a 30-60-90 day action plan from ${d.actions ?? 0} open items.`;
   const label = String(row.action || "activity").replace(/_/g, " ");
   return `${label.charAt(0).toUpperCase()}${label.slice(1)}${file ? ` · ${file}` : ""}.`;
 }
