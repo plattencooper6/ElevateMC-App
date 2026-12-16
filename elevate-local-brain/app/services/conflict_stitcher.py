@@ -207,9 +207,9 @@ def ai_stitch_change(cid: int, change_id: str, intent: str) -> dict:
     return {"change_id": change_id, "merged_text": res.merged_text, "explanation": res.explanation}
 
 
-def build_merged(cid: int, choices: dict[str, dict]) -> tuple[bytes, dict]:
-    """choices: {change_id: {'choice': 'pc'|'phone'|'ai'|'manual'|'base', 'text': str}}.
-    Non-overlapping changes are taken automatically from whichever side made them."""
+def _build_merged_detailed(cid: int, choices: dict[str, dict]):
+    """Like ``build_merged`` but also returns the analysis with each change's
+    applied ``result`` lines and ``_choice`` recorded, for preview attribution."""
     a = analyze(cid)
     c = a["conflict"]
     base = Path(c["base_path"]).read_bytes()
@@ -233,6 +233,7 @@ def build_merged(cid: int, choices: dict[str, dict]) -> tuple[bytes, dict]:
         else:
             lines = ch[choice] if choice in ("pc", "phone", "base") else ch["pc"]
         ch["result"] = lines
+        ch["_choice"] = choice
         summary[ch["id"]] = choice
     if a["ext"] == ".docx":
         base_lines = docx_handler.paragraph_texts(base)
@@ -247,18 +248,118 @@ def build_merged(cid: int, choices: dict[str, dict]) -> tuple[bytes, dict]:
         edits = [{"locator": ch["locator"], "new_text": ch["result"][0] if ch["result"] else ""}
                  for ch in a["changes"]]
         merged = xlsx_handler.apply_edits(base, edits)
+    return merged, summary, a, base
+
+
+def build_merged(cid: int, choices: dict[str, dict]) -> tuple[bytes, dict]:
+    """choices: {change_id: {'choice': 'pc'|'phone'|'ai'|'manual'|'base', 'text': str}}.
+    Non-overlapping changes are taken automatically from whichever side made them."""
+    merged, summary, _a, _base = _build_merged_detailed(cid, choices)
     return merged, summary
 
 
+_SOURCE_FOR_CHOICE = {"pc": "pc", "phone": "phone", "ai": "ai_combined", "manual": "manual"}
+
+
+def _preview_entry(index: int, original: str, final: str, choice, kind: str,
+                   locator: str | None = None) -> dict:
+    changed = original != final
+    if not changed:
+        source, change_type = "unchanged", "unchanged"
+    else:
+        source = _SOURCE_FOR_CHOICE.get(str(choice or ""), "unchanged")
+        change_type = "resolved_clash" if kind == "clash" else "auto_merged"
+        if source == "unchanged":
+            change_type = "unchanged"
+    entry = {"index": index, "original_text": original, "final_text": final,
+             "changed": changed, "source": source, "change_type": change_type}
+    if locator is not None:
+        entry["locator"] = locator
+    return entry
+
+
+def _docx_preview_paragraphs(changes: list[dict], base_lines: list[str],
+                             final_texts: list[str]) -> list[dict]:
+    """Align final paragraphs with their originals, attributing each change
+    segment to its applied choice (clashes) or auto-merged side."""
+    entries: list[dict] = []
+    pos = 0
+    for ch in sorted(changes, key=lambda x: x["lo"]):
+        for text in base_lines[pos:ch["lo"]]:
+            entries.append(_preview_entry(len(entries), text, text, None, "unchanged"))
+        base_slice = base_lines[ch["lo"]:ch["hi"]]
+        result = ch.get("result") or []
+        if result:
+            if len(result) >= len(base_slice):
+                for i, final in enumerate(result):
+                    original = base_slice[i] if i < len(base_slice) else ""
+                    entries.append(_preview_entry(
+                        len(entries), original, final, ch.get("_choice"), ch["kind"]))
+            else:  # fewer final paragraphs: fold deleted tail into the last original
+                for i, final in enumerate(result):
+                    original = base_slice[i] if i < len(result) - 1 else "\n".join(base_slice[i:])
+                    entries.append(_preview_entry(
+                        len(entries), original, final, ch.get("_choice"), ch["kind"]))
+        pos = ch["hi"]
+    for text in base_lines[pos:]:
+        entries.append(_preview_entry(len(entries), text, text, None, "unchanged"))
+    if len(entries) != len(final_texts):
+        # Defensive re-alignment to the paragraphs actually in the merged file.
+        aligned = []
+        for i, final in enumerate(final_texts):
+            if i < len(entries):
+                entry = dict(entries[i])
+                entry["index"] = i
+                entry["final_text"] = final
+                entry["changed"] = entry["original_text"] != final
+                if not entry["changed"]:
+                    entry["source"] = "unchanged"
+                    entry["change_type"] = "unchanged"
+                aligned.append(entry)
+            else:
+                original = base_lines[i] if i < len(base_lines) else ""
+                aligned.append(_preview_entry(i, original, final, None, "unchanged"))
+        entries = aligned
+    return entries
+
+
+def _xlsx_preview_cells(changes: list[dict], base_map: dict, merged_map: dict) -> list[dict]:
+    by_locator = {ch["locator"]: ch for ch in changes}
+    keys = sorted(set(base_map) | set(merged_map), key=xlsx_handler._sort_key)
+    entries = []
+    for n, locator in enumerate(keys):
+        ch = by_locator.get(locator)
+        choice = ch.get("_choice") if ch else None
+        kind = ch["kind"] if ch else "unchanged"
+        entries.append(_preview_entry(
+            n, base_map.get(locator, ""), merged_map.get(locator, ""), choice, kind,
+            locator=locator))
+    return entries
+
+
 def preview_merged(cid: int, choices: dict) -> dict:
-    merged, summary = build_merged(cid, choices)
-    c = _load_conflict(cid)
-    if _ext(c["rel_path"]) == ".docx":
+    """Structured preview: legacy fields stay intact, new ``preview_*`` fields
+    add per-paragraph/cell ``original_text``/``final_text``/``changed``/
+    ``source``/``change_type`` attribution for every resolved clash and every
+    auto-merged edit."""
+    merged, summary, analysis, base = _build_merged_detailed(cid, choices)
+    if analysis["ext"] == ".docx":
         texts = docx_handler.paragraph_texts(merged)
-        return {"kind": "docx", "paragraphs": texts, "summary": summary}
-    return {"kind": "xlsx", "cells": xlsx_handler.diff_maps(
-        xlsx_handler.cell_map(Path(c["base_path"]).read_bytes()), xlsx_handler.cell_map(merged)),
-        "summary": summary}
+        preview_paragraphs = _docx_preview_paragraphs(
+            analysis["changes"], docx_handler.paragraph_texts(base), texts)
+        return {"kind": "docx", "paragraphs": texts, "preview_text": "\n".join(texts),
+                "preview_paragraphs": preview_paragraphs,
+                "changed_count": sum(1 for e in preview_paragraphs if e["changed"]),
+                "summary": summary}
+    base_map = xlsx_handler.cell_map(base)
+    merged_map = xlsx_handler.cell_map(merged)
+    preview_cells = _xlsx_preview_cells(analysis["changes"], base_map, merged_map)
+    return {"kind": "xlsx", "cells": xlsx_handler.diff_maps(base_map, merged_map),
+            "preview_text": "\n".join(
+                f"{e['locator']}: {e['final_text']}" for e in preview_cells if e["changed"]),
+            "preview_cells": preview_cells, "preview_paragraphs": preview_cells,
+            "changed_count": sum(1 for e in preview_cells if e["changed"]),
+            "summary": summary}
 
 
 def resolve(cid: int, choices: dict | None = None, mode: str = "stitch") -> dict:

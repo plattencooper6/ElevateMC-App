@@ -230,12 +230,14 @@ def test_ai_payload_is_local_and_compact(env, monkeypatch):
         return R()
 
     monkeypatch.setattr(ai_engine.httpx, "post", fake_post)
+    monkeypatch.setattr(ai_engine, "_models", lambda: ["gemma3:1b", "gemma3:4b"])
     res = ai_engine.answer_question("fee?", indexer.search("fixed fee", limit=3))
     assert res["answer"] == "ok"
     assert captured["url"].startswith("http://127.0.0.1:11434/")
     p = captured["json"]
-    assert p["model"] == "gemma3:4b" and p["options"]["num_ctx"] == 3072
-    assert p["keep_alive"] == "2m" and p["think"] is False and p["stream"] is False
+    assert p["model"] == "gemma3:1b" and p["options"]["num_ctx"] == 4096
+    assert p["options"]["num_predict"] == 280
+    assert p["keep_alive"] == "30m" and p["think"] is False and p["stream"] is False
     assert p["format"]["type"] == "object"
 
 

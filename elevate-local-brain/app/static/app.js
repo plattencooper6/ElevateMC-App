@@ -25,6 +25,179 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/* ============================================================ AI generate + reveal
+   AI answers are fetched complete from the non-streaming JSON endpoints,
+   shown with a calm shimmer while Ollama works, then revealed word by word.
+   The server-side streaming endpoints remain available but are not used here. */
+const aiInFlightControllers = new Set();
+const aiRevealControllers = new Map();
+let aiRevealSeq = 0;
+
+function makeAiAbortController() {
+  if (typeof AbortController !== "undefined") return new AbortController();
+  return { signal: undefined, abort() {} };
+}
+
+function trackAiController(controller) {
+  if (controller && controller.signal) aiInFlightControllers.add(controller);
+  return controller;
+}
+
+function untrackAiController(controller) {
+  aiInFlightControllers.delete(controller);
+}
+
+function abortAllAiRequests() {
+  aiInFlightControllers.forEach((controller) => { try { controller.abort(); } catch { /* already done */ } });
+  aiInFlightControllers.clear();
+}
+
+function prefersReducedMotion() {
+  try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+  catch { return false; }
+}
+
+function aiShimmerHtml(label = "Generating…") {
+  return `<div class="ai-shimmer" role="status" aria-label="${esc(label)}">
+    <span class="ai-shimmer-bar"></span>
+    <span class="ai-shimmer-bar"></span>
+    <span class="ai-shimmer-bar" style="width:56%"></span>
+    <span class="ai-shimmer-label">${esc(label)}</span>
+  </div>`;
+}
+
+function unwrapAiRevealWords(container) {
+  if (!container) return;
+  container.querySelectorAll(".ai-reveal-word").forEach((span) => {
+    const parent = span.parentNode;
+    if (!parent) return;
+    while (span.firstChild) parent.insertBefore(span.firstChild, span);
+    parent.removeChild(span);
+  });
+  if (container.normalize) container.normalize();
+}
+
+function cancelAiReveal(container) {
+  const controller = container ? aiRevealControllers.get(container) : null;
+  if (controller) controller.cancel();
+}
+
+function cancelAllAiReveals() {
+  [...aiRevealControllers.values()].forEach((controller) => controller.cancel());
+}
+
+// Reveal already-rendered, fully formatted content word by word. Layout is
+// fixed from the first frame (words wrap in place at opacity 0), each word
+// fades in via .is-visible, and the temporary spans are unwrapped at the end
+// so the DOM is plain text again. Clicking the answer finishes immediately.
+// Resolves true when the reveal completed (or was clicked through), false
+// when it was cancelled by a newer reveal / navigation.
+async function revealWordsSmoothly(container, options = {}) {
+  if (!container) return false;
+  const previous = aiRevealControllers.get(container);
+  if (previous) previous.cancel();
+  const animationId = ++aiRevealSeq;
+  container._aiRevealId = animationId;
+  if (options.html != null) container.innerHTML = options.html;
+  else if (options.text != null) container.textContent = options.text;
+  if (prefersReducedMotion()) {
+    unwrapAiRevealWords(container);
+    delete container._aiRevealId;
+    return true;
+  }
+  const words = [];
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.nodeValue || !/\S/.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      if (parent.closest("[data-no-reveal]")) return NodeFilter.FILTER_REJECT;
+      if (parent.closest("script, style, textarea, noscript")) return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const textNodes = [];
+  while (walker.nextNode()) textNodes.push(walker.currentNode);
+  textNodes.forEach((node) => {
+    const parent = node.parentNode;
+    if (!parent) return;
+    const fragment = document.createDocumentFragment();
+    String(node.nodeValue).split(/(\s+)/).forEach((part) => {
+      if (!part) return;
+      if (/^\s+$/.test(part)) {
+        fragment.appendChild(document.createTextNode(part));
+      } else {
+        const span = document.createElement("span");
+        span.className = "ai-reveal-word";
+        span.textContent = part;
+        words.push(span);
+        fragment.appendChild(span);
+      }
+    });
+    parent.replaceChild(fragment, node);
+  });
+  if (!words.length) {
+    delete container._aiRevealId;
+    return true;
+  }
+  const fadeMs = 180;
+  const maxDurationMs = options.maxDurationMs != null
+    ? options.maxDurationMs
+    : (options.cached ? 400 : 2500);
+  const budgetMs = Math.max(1, maxDurationMs - fadeMs);
+  let msPerWord = options.msPerWord != null ? options.msPerWord : 26;
+  if (options.cached) msPerWord = Math.min(msPerWord, 26);
+  msPerWord = Math.min(msPerWord, budgetMs / Math.max(1, words.length));
+  msPerWord = Math.max(msPerWord, 0.5);
+  return new Promise((resolve) => {
+    let settled = false;
+    let rafId = 0;
+    let startTs = performance.now();
+    let revealed = 0;
+    const controller = {
+      id: animationId,
+      cancel: () => finish(false),
+      finish: () => finish(true),
+    };
+    function finish(completed) {
+      if (settled) return;
+      settled = true;
+      cancelAnimationFrame(rafId);
+      container.removeEventListener("pointerdown", onTap);
+      container.removeEventListener("click", onTap);
+      if (aiRevealControllers.get(container) === controller) aiRevealControllers.delete(container);
+      if (container._aiRevealId === animationId) delete container._aiRevealId;
+      unwrapAiRevealWords(container);
+      resolve(completed);
+    }
+    function onTap() { finish(true); }
+    aiRevealControllers.set(container, controller);
+    container.addEventListener("pointerdown", onTap);
+    container.addEventListener("click", onTap);
+    const step = (ts) => {
+      if (settled) return;
+      const elapsed = (typeof ts === "number" ? ts : performance.now()) - startTs;
+      const target = Math.min(words.length, 1 + Math.floor(elapsed / msPerWord));
+      while (revealed < target) {
+        words[revealed].classList.add("is-visible");
+        revealed += 1;
+      }
+      if (revealed >= words.length && elapsed >= (words.length - 1) * msPerWord + fadeMs) {
+        finish(true);
+        return;
+      }
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
+  });
+}
+
+if (typeof window !== "undefined") {
+  window.revealWordsSmoothly = revealWordsSmoothly;
+  window.cancelAiReveal = cancelAiReveal;
+}
+window.addEventListener("pagehide", () => { abortAllAiRequests(); cancelAllAiReveals(); });
+
 function toast(msg, kind = "info", ms = 4200) {
   const el = document.createElement("div");
   el.className = `toast ${kind}`;
@@ -33,12 +206,12 @@ function toast(msg, kind = "info", ms = 4200) {
   setTimeout(() => { el.style.transition = "opacity .3s"; el.style.opacity = "0"; setTimeout(() => el.remove(), 300); }, ms);
 }
 
-function modal(title, bodyHtml, { wide = false, actions = "" } = {}) {
+function modal(title, bodyHtml, { wide = false, actions = "", footer = "" } = {}) {
   const back = document.createElement("div");
   back.className = "modal-back";
   back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" style="${wide ? "width:min(1180px,100%)" : ""}">
       <div class="card-head"><h2>${title}</h2><div class="row">${actions}<button class="btn ghost sm" data-close id="modal-close">✕</button></div></div>
-      <div class="modal-body">${bodyHtml}</div></div>`;
+      <div class="modal-body">${bodyHtml}</div>${footer ? `<div class="modal-foot">${footer}</div>` : ""}</div>`;
   const close = () => back.remove();
   back.addEventListener("click", (e) => { if (e.target === back || e.target.closest("[data-close]")) close(); });
   document.addEventListener("keydown", function onKey(e) { if (e.key === "Escape") { close(); document.removeEventListener("keydown", onKey); } });
@@ -79,6 +252,23 @@ const folderOf = (p) => p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "Work
 const openLabel = (ext) => ext === ".pdf" || ext === "pdf" ? "Open PDF" : ext === ".xlsx" || ext === "xlsx" ? "Open in Excel" : "Open in Word";
 const highlight = (s) => esc(s).replace(/\[\[/g, "<mark>").replace(/\]\]/g, "</mark>");
 
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); return; } catch { /* fall through */ }
+  }
+  const area = document.createElement("textarea");
+  area.value = text;
+  area.setAttribute("readonly", "");
+  area.style.position = "fixed";
+  area.style.top = "-1000px";
+  area.style.opacity = "0";
+  document.body.appendChild(area);
+  area.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } finally { area.remove(); }
+  if (!ok) throw new Error("Could not copy to the clipboard. Select the link and copy it manually.");
+}
+
 // Word-level diff (LCS) for live before/after highlighting
 function wordDiff(a, b) {
   const A = String(a ?? "").split(/(\s+)/), B = String(b ?? "").split(/(\s+)/);
@@ -118,54 +308,101 @@ async function refreshHealth() {
   try {
     const h = await api("/api/health");
     state.health = h;
-    const pill = $("#ai-status");
-    if (h.ai.online && h.ai.model_installed) { pill.className = "pill ok"; pill.lastElementChild.textContent = "Local AI ready"; }
-    else if (h.ai.online) { pill.className = "pill warn"; pill.lastElementChild.textContent = "Local AI · model needed"; }
-    else { pill.className = "pill bad"; pill.lastElementChild.textContent = "Local AI not running"; }
-    pill.title = h.ai.message || "Open Settings to set up Local AI.";
-    const provider = `${h.provider_label || "Workspace"} • ${h.documents} file${h.documents === 1 ? "" : "s"}`;
-    $("#provider-text").textContent = provider;
-    $("#provider-pill").title = h.workspace || h.root || provider;
-    $("#provider-pill").dataset.path = h.workspace || h.root || "";
-    $("#index-stats").textContent = `${h.documents} files · ${h.chunks} passages`;
-    $("#conflict-badge").classList.toggle("hidden", !h.open_conflicts);
-    $("#conflict-badge").title = h.open_conflicts ? `${h.open_conflicts} unresolved sync conflict${h.open_conflicts === 1 ? "" : "s"}` : "";
+    const status = $("#ai-status");
+    const text = $("#ai-status-text");
+    if (status) {
+      const ready = h.ai.online && h.ai.model_installed;
+      const online = h.ai.online;
+      status.classList.toggle("ready", ready);
+      status.classList.toggle("attention", !ready && online);
+      status.classList.toggle("offline", !online);
+      if (text) text.textContent = ready ? "On-device AI ready" : online ? "Local AI · model needed" : "Local AI offline · check";
+      status.title = h.ai.message || "Check Local AI in Settings.";
+    }
+    const provider = `${h.provider_label || "Workspace"} · ${h.documents} file${h.documents === 1 ? "" : "s"}`;
+    const providerEl = $("#provider-text");
+    if (providerEl) providerEl.textContent = provider;
+    const providerBtn = $("#provider-pill");
+    if (providerBtn) {
+      providerBtn.title = h.workspace || h.root || provider;
+      providerBtn.dataset.path = h.workspace || h.root || "";
+    }
+    const stats = $("#index-stats");
+    if (stats) stats.textContent = `${h.documents} file${h.documents === 1 ? "" : "s"} · ${h.chunks} passages`;
+    const badge = $("#conflict-badge");
+    if (badge) {
+      badge.classList.toggle("hidden", !h.open_conflicts);
+      badge.title = h.open_conflicts ? `${h.open_conflicts} unresolved sync conflict${h.open_conflicts === 1 ? "" : "s"}` : "";
+    }
   } catch { /* server restarting */ }
 }
 
-function applyTheme(t) {
-  const theme = t === "light" ? "light" : "charcoal";
+function applyTheme(t, { persist = false } = {}) {
+  const theme = t === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = theme;
+  if (persist) {
+    try { localStorage.setItem("elevate-theme", theme); } catch { /* private mode */ }
+  }
 }
 
-/* Auto-collapsing sidebar: 64px rail, 220px on hover, optional pin. */
-const appShell = $("#app");
-let sidebarPinned = localStorage.getItem("elevate-sidebar-pinned") === "1";
-function setSidebar(open) {
-  appShell.classList.toggle("nav-expanded", Boolean(open || sidebarPinned));
-  $("#nav-pin").classList.toggle("pinned", sidebarPinned);
-  $("#nav-pin").title = sidebarPinned ? "Unpin sidebar" : "Keep the sidebar open";
+function storedTheme() {
+  try { return localStorage.getItem("elevate-theme") || ""; } catch { return ""; }
 }
-$("#sidenav").addEventListener("mouseenter", () => setSidebar(true));
-$("#sidenav").addEventListener("mouseleave", () => setSidebar(false));
-$("#nav-pin").onclick = () => {
-  sidebarPinned = !sidebarPinned;
-  localStorage.setItem("elevate-sidebar-pinned", sidebarPinned ? "1" : "0");
-  setSidebar(sidebarPinned);
-};
-$("#provider-pill").onclick = () => go("settings?tab=workspace");
-setSidebar(false);
+
+/* Sidebar: 220px expanded on desktop, compact labelled rail on narrow screens. */
+const appShell = $("#app");
+let sidebarExpanded = (() => {
+  try {
+    const saved = localStorage.getItem("elevate-sidebar-expanded");
+    if (saved !== null) return saved === "1";
+  } catch { /* private mode */ }
+  return window.innerWidth > 900;
+})();
+function applySidebar() {
+  appShell.classList.toggle("sidebar-collapsed", !sidebarExpanded);
+  appShell.classList.toggle("sidebar-open", sidebarExpanded);
+  const btn = $("#nav-collapse");
+  if (btn) {
+    btn.title = sidebarExpanded ? "Collapse sidebar" : "Expand sidebar";
+    btn.setAttribute("aria-label", btn.title);
+    btn.setAttribute("aria-expanded", String(sidebarExpanded));
+    const label = $(".nav-text", btn);
+    if (label) label.textContent = sidebarExpanded ? "Collapse" : "Expand";
+  }
+}
+$("#nav-collapse")?.addEventListener("click", () => {
+  sidebarExpanded = !sidebarExpanded;
+  try { localStorage.setItem("elevate-sidebar-expanded", sidebarExpanded ? "1" : "0"); } catch { /* private mode */ }
+  applySidebar();
+});
+$("#provider-pill")?.addEventListener("click", () => go("settings?tab=workspace"));
+$("#ai-status")?.addEventListener("click", async () => {
+  await refreshHealth();
+  const ai = state.health?.ai;
+  if (!ai) return;
+  if (ai.online && ai.model_installed) toast("On-device AI is ready.", "ok");
+  else if (ai.online) { toast("Local AI is running. Choose a model in Settings.", "warn"); go("settings?tab=local-ai"); }
+  else { toast("Local AI is not running. You can start it in Settings.", "warn"); go("settings?tab=local-ai"); }
+});
+applySidebar();
+window.addEventListener("resize", () => {
+  if (window.innerWidth > 900 && !appShell.classList.contains("sidebar-collapsed")) appShell.classList.add("sidebar-open");
+});
 
 /* ============================================================ router */
 const routes = {};
 function route() {
+  // Navigating away cancels any in-flight AI generation and reveal so a
+  // stale answer can never land in the new view.
+  abortAllAiRequests();
+  cancelAllAiReveals();
   const hash = location.hash.slice(1) || "readiness";
   const [path, qs] = hash.split("?");
   const parts = path.split("/");
   const name = parts[0] || "readiness";
   const id = parts.slice(1).join("/");
   const params = new URLSearchParams(qs || "");
-  const navName = { doc: "files", conflict: "settings" }[name] || (["conflicts", "vault", "audit"].includes(name) ? "settings" : name);
+  const navName = { doc: "files", ask: "files", search: "files", home: "readiness", conflict: "settings", review: "readiness" }[name] || (["conflicts", "vault", "audit"].includes(name) ? "settings" : name);
   $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.route === navName));
   const fn = routes[name] || routes.readiness;
   main.scrollTop = 0;
@@ -173,59 +410,8 @@ function route() {
 }
 const go = (h) => { if (location.hash === `#${h}`) route(); else location.hash = h; };
 
-/* ============================================================ home / radar */
-routes.home = async () => {
-  const hr = new Date().getHours();
-  const greet = hr < 12 ? "Good morning" : hr < 17 ? "Good afternoon" : "Good evening";
-  main.innerHTML = `<div class="view">
-    <section class="hero">
-      <h1>${greet}. Pick up right where you left off.</h1>
-      <p>Your Active Work Radar ranks files by what you saved, opened and edited most recently. Ask anything across your Word, Excel and PDF files. Nothing leaves this PC.</p>
-      <form class="hero-ask" id="hero-ask"><input id="hero-q" placeholder="e.g. What is the fixed fee in the SA Water proposal?" aria-label="Ask a question">
-        <button class="btn" type="submit">${icons.spark} Ask</button></form>
-    </section>
-    <div class="grid cols-4" id="stats" style="margin-bottom:22px"></div>
-    <div class="view-head"><div><h2>Active Work Radar</h2><p>Your most likely current documents, ranked by recent activity.</p></div>
-      <button class="btn" id="radar-refresh">${icons.restore} Refresh</button></div>
-    <div class="radar-list" id="radar"></div></div>`;
-  $("#hero-ask").onsubmit = (e) => { e.preventDefault(); const q = $("#hero-q").value.trim(); if (q) go(`ask?q=${encodeURIComponent(q)}`); };
-  $("#radar-refresh").onclick = () => loadRadar();
-  renderStats();
-  loadRadar();
-};
-
-function renderStats() {
-  const h = state.health || { documents: "–", chunks: "–", open_conflicts: "–", ai: {} };
-  const aiTxt = h.ai.online ? (h.ai.model_installed ? "Ready" : "Pull model") : "Offline";
-  const s = [
-    ["Files indexed", h.documents, icons.doc],
-    ["Searchable passages", h.chunks, '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h10"/></svg>'],
-    ["Open sync conflicts", h.open_conflicts, '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M6 3v12M18 9a9 9 0 0 1-9 9"/></svg>'],
-    [`Local AI · ${h.ai.model || ""}`, aiTxt, icons.spark],
-  ];
-  $("#stats").innerHTML = s.map(([l, v, ic]) => `<div class="card stat"><div class="stat-icon">${ic}</div><div><div class="stat-val">${esc(v)}</div><div class="stat-lbl">${esc(l)}</div></div></div>`).join("");
-}
-
-async function loadRadar() {
-  const el = $("#radar");
-  const items = await api("/api/radar?limit=9");
-  if (!items.length) { el.innerHTML = `<div class="card empty">No documents yet. Add .docx, .xlsx or .pdf files to your selected workspace folder.</div>`; return; }
-  const max = Math.max(...items.map((i) => i.score), 0.01);
-  el.innerHTML = items.map((d, i) => `<article class="card radar-card ${i === 0 ? "top" : ""}" data-id="${d.id}" id="radar-${d.id}">
-      ${d.open_now ? '<span class="tag ok live-badge">● Open now</span>' : i === 0 ? '<span class="tag live-badge" style="background:var(--brand-soft);color:var(--brand)">Most likely</span>' : ""}
-      <div class="row">${fileIcon(d.ext.slice(1))}<div style="min-width:0"><div class="title">${esc(d.name)}</div><div class="path">${esc(folderOf(d.rel_path))} · ${fmtSize(d.size)}</div></div></div>
-      <div class="score-bar"><i style="width:${Math.round((d.score / max) * 100)}%"></i></div>
-      <div class="reasons">${(d.reasons.length ? d.reasons : [`Modified ${ago(d.mtime)}`]).map((r) => `<span class="tag">${esc(r)}</span>`).join("")}</div>
-      <div class="row"><button class="btn sm primary" data-act="open">Open</button>
-        ${d.ext !== ".pdf" ? `<button class="btn sm" data-act="edit">${icons.spark} Edit with AI</button>` : ""}
-        <span class="spacer"></span><button class="btn sm ghost" data-act="office" title="${esc(openLabel(d.ext))}" aria-label="${esc(openLabel(d.ext))}">${icons.open}</button></div>
-    </article>`).join("");
-  $$(".radar-card", el).forEach((c) => c.addEventListener("click", async (e) => {
-    const id = c.dataset.id, act = e.target.closest("[data-act]")?.dataset.act;
-    if (act === "office") { e.stopPropagation(); await openInOffice(id); return; }
-    go(`doc/${id}${act === "edit" ? "?tab=edit" : ""}`);
-  }));
-}
+/* ============================================================ home → Jobs */
+routes.home = async () => { go("readiness"); };
 
 async function openInOffice(id) {
   try { await api(`/api/docs/${id}/open`, { method: "POST" }); toast("Opening in your desktop app…", "ok"); }
@@ -241,23 +427,42 @@ const RW_STEPS = [
 ];
 const RW_STAGE_LABELS = { pilot: "Pilot", build_at_scale: "Build at Scale", wider_rollout: "Wider Roll-out" };
 const RW_DEV_STATUSES = [
-  ["not_started", "Not Started"],
-  ["in_progress", "In Progress"],
+  ["not_started", "Not started"],
+  ["in_progress", "In progress"],
   ["complete", "Complete"],
   ["na", "N/A"],
 ];
 const RW_DEV_FILTERS = [
+  ["must", "Must-have before pilot"],
+  ["partly", "Partly before pilot"],
+  ["later", "After pilot"],
   ["all", "All"],
-  ["must", "Must-Have Before Pilot"],
-  ["partly", "Partly Before / During Pilot"],
-  ["later", "Can Wait Until After Pilot"],
 ];
 const RW_STATUS_LABELS = { draft: "Draft", in_progress: "In progress", complete: "Complete" };
+const RW_REVIEW_LABELS = { none: "Not shared", shared: "Shared with client", completed: "Review submitted" };
 const RW = {
   schema: null, assessments: [], id: null, data: null, tab: "readiness", level: 0,
-  devFilter: "all", explanations: {}, plan: null, planError: "", printAfterSummary: false,
-  timers: new Map(), chains: new Map(),
+  devFilter: "must", explanations: {}, plan: null, planError: "", printAfterSummary: false,
+  explainController: null, explainPending: new Set(), planController: null, planSeq: 0,
+  timers: new Map(), chains: new Map(), jobsTab: "active",
+  readinessIndex: 0, readinessJump: false, noteOpen: new Set(), explainOpen: new Set(),
+  devOpen: new Set(),
 };
+
+function cancelReadinessAiWork() {
+  try { RW.explainController?.abort(); } catch { /* already settled */ }
+  try { RW.planController?.abort(); } catch { /* already settled */ }
+  cancelAllAiReveals();
+}
+
+function rwReviewLabel(status) {
+  return RW_REVIEW_LABELS[status] || RW_REVIEW_LABELS.none;
+}
+
+function rwReviewChip(status) {
+  const value = RW_REVIEW_LABELS[status] ? status : "none";
+  return `<span class="rw-review-chip ${value}" data-review-chip>${esc(rwReviewLabel(value))}</span>`;
+}
 
 async function rwLoadSchema() {
   if (!RW.schema) RW.schema = await api("/api/readiness/schema");
@@ -316,8 +521,9 @@ function rwApplySummary(summary) {
   if (summary.updated_at) a.updated_at = summary.updated_at;
   const statusEl = $("[data-rw-status]");
   if (statusEl) {
+    const kind = rwStatusClass(a.status);
     statusEl.textContent = a.status_label || RW_STATUS_LABELS[a.status] || "Draft";
-    statusEl.className = `tag ${rwStatusClass(a.status)}`;
+    statusEl.className = `status-pill ${kind === "ok" ? "ready" : kind === "warn" ? "attention" : "neutral"}`;
   }
   const updated = $("[data-rw-updated]");
   if (updated) updated.textContent = `Updated ${fmtIso(a.updated_at)}`;
@@ -365,81 +571,200 @@ async function rwSettleSaves() {
   await Promise.allSettled([...RW.chains.values()]);
 }
 
-async function rwDashboard() {
+function rwJobsStatusPill(a, completed) {
+  if (completed) return `<span class="status-pill ready" data-review-chip>Review submitted</span>`;
+  if (a.client_review_status === "shared") return `<span class="status-pill attention" data-review-chip>Awaiting client</span>`;
+  if (a.client_review_status === "completed") return `<span class="status-pill ready" data-review-chip>Review submitted</span>`;
+  return `<span class="status-pill neutral" data-review-chip>Not shared</span>`;
+}
+
+function rwJobsRow(a, completed) {
+  const progress = Math.max(0, Math.min(100, Number(completed ? a.readiness_percent : a.readiness_percent) || 0));
+  const updated = completed
+    ? `Submitted ${esc(a.client_submitted_at ? fmtIso(a.client_submitted_at) : "—")}`
+    : `Updated ${esc(a.updated_at ? fmtIso(a.updated_at) : "—")}`;
+  const reviewerLine = completed
+    ? `<span class="job-detail">Reviewed by <b>${esc(a.client_reviewer_name || "Name not provided")}</b></span>
+       <span class="job-detail">${a.comment_count || 0} comment${a.comment_count === 1 ? "" : "s"}</span>`
+    : `<span class="job-detail">${esc(a.readiness_answered)}/${esc(a.readiness_total)} readiness questions</span>`;
+  return `<article class="job-row" data-id="${a.id}" data-kind="${completed ? "completed" : "active"}">
+    <div class="job-body">
+      <div class="job-title-line">
+        <h3>${esc(a.client_name || "Untitled client")}</h3>
+        ${rwJobsStatusPill(a, completed)}
+      </div>
+      <div class="job-project">${esc(a.project_name || "Untitled job")}</div>
+      <div class="job-meta">
+        <span>${esc(a.stage_label)}</span>
+        <span class="job-sep" aria-hidden="true">·</span>
+        <span>${updated}</span>
+        ${reviewerLine ? `<span class="job-sep" aria-hidden="true">·</span>${reviewerLine}` : ""}
+      </div>
+      <div class="job-progress">
+        <div class="job-progress-label"><span>Readiness</span><span>${esc(a.readiness_answered)}/${esc(a.readiness_total)}</span></div>
+        <div class="progress-track" role="progressbar" aria-valuenow="${progress}" aria-valuemin="0" aria-valuemax="100" aria-label="Readiness progress">
+          <i style="width:${progress}%"></i>
+        </div>
+      </div>
+    </div>
+    <div class="job-actions">
+      ${completed
+        ? `<button class="btn sm" data-view-review>View Review</button>`
+        : `<button class="btn sm" data-resume>Resume</button>`}
+      <details class="overflow">
+        <summary class="icon-btn" aria-label="More actions for ${esc(a.client_name || "this job")}" title="More actions">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
+        </summary>
+        <div class="overflow-menu" role="menu">
+          <button type="button" role="menuitem" data-client-page>${icons.open} Open Client Page</button>
+          <button type="button" role="menuitem" data-copy-link>${icons.doc} Copy Link</button>
+          <button type="button" role="menuitem" data-duplicate>Duplicate</button>
+          <div class="menu-sep" role="separator"></div>
+          <button type="button" role="menuitem" class="danger" data-delete>Delete</button>
+        </div>
+      </details>
+    </div>
+  </article>`;
+}
+
+async function rwDashboard(params) {
   await rwSettleSaves();
+  if (params && params.has("tab")) {
+    RW.jobsTab = params.get("tab") === "completed" ? "completed" : "active";
+  }
+  const tab = RW.jobsTab;
   let list;
   try { list = await api("/api/readiness"); }
-  catch (e) { main.innerHTML = `<div class="view"><div class="card empty"><b>Could not load assessments.</b><div class="muted small" style="margin-top:6px">${esc(e.message)}</div></div></div>`; return; }
+  catch (e) {
+    main.innerHTML = `<div class="view"><div class="card empty">
+      <h2>Could not load jobs</h2><p>${esc(e.message)}</p>
+      <button class="btn" onclick="location.reload()">Try again</button></div></div>`;
+    return;
+  }
   RW.assessments = list;
-  const inProgress = list.filter((a) => a.status !== "complete").length;
-  const complete = list.filter((a) => a.status === "complete").length;
-  const answers = list.reduce((n, a) => n + (a.readiness_answered || 0), 0);
-  const cards = list.length ? list.map((a) => `
-    <article class="card rw-assessment" data-id="${a.id}">
-      <div class="row" style="align-items:flex-start">
-        <div class="rw-avatar">${esc((a.client_name || "A").trim().charAt(0).toUpperCase())}</div>
-        <div style="flex:1;min-width:0">
-          <h3>${esc(a.client_name || "Untitled client")}</h3>
-          <div class="muted small">${esc(a.project_name || "Untitled assessment")}</div>
-        </div>
-        <span class="tag ${a.status === "complete" ? "ok" : a.status === "in_progress" ? "warn" : ""}">${esc(a.status_label)}</span>
-      </div>
-      <div class="row wrap rw-assessment-meta">
-        <span class="tag">${esc(a.stage_label)}</span>
-        <span class="muted small">Updated ${esc(fmtIso(a.updated_at))}</span>
-      </div>
-      <div class="rw-meter-group">
-        <div class="rw-meter-row"><span>Readiness</span><b>${a.readiness_answered}/${a.readiness_total}</b></div>
-        <div class="rw-meter"><i style="width:${a.readiness_percent}%"></i></div>
-        <div class="rw-meter-row"><span>Development</span><b>${a.development_done}/${a.development_total}</b></div>
-        <div class="rw-meter"><i style="width:${a.development_percent}%"></i></div>
-      </div>
-      <div class="row wrap rw-assessment-actions">
-        <button class="btn sm primary" data-resume>Resume</button>
-        <button class="btn sm" data-duplicate>Duplicate</button>
-        <span class="spacer"></span>
-        <button class="btn sm ghost danger" data-delete>Delete</button>
-      </div>
-    </article>`).join("") : `<div class="card rw-empty">
-      <h2>No assessments yet</h2>
-      <p>Start with a client, use case and target stage. The register will guide the conversation and save every answer on this PC.</p>
-      <button class="btn primary" data-new-assessment>New Assessment</button>
-    </div>`;
+  const activeJobs = list.filter((a) => a.client_review_status !== "completed");
+  const completedJobs = list.filter((a) => a.client_review_status === "completed");
+  const visible = tab === "completed" ? completedJobs : activeJobs;
+  const rows = visible.map((a) => rwJobsRow(a, tab === "completed")).join("");
+  const headerCta = list.length ? `<button class="btn primary" data-new-assessment>+ New Assessment</button>` : "";
+  const empty = tab === "completed"
+    ? `<div class="empty-state">
+        <span class="empty-icon" aria-hidden="true">${icons.open}</span>
+        <h2>No completed reviews yet</h2>
+        <p>When a client submits their review, the job moves here with their name, timestamp and comments.</p>
+        <button class="btn" data-open-active>See active jobs</button>
+      </div>`
+    : `<div class="empty-state">
+        <span class="empty-icon" aria-hidden="true">${icons.doc}</span>
+        <h2>No active jobs</h2>
+        <p>Start with a client, use case and target stage. Then share a calm, plain-English review page.</p>
+        ${list.length ? `<button class="btn" data-new-assessment>New Assessment</button>` : `<button class="btn primary" data-new-assessment>+ New Assessment</button>`}
+      </div>`;
 
-  main.innerHTML = `<div class="view rw-view">
-    <section class="rw-hero">
+  main.innerHTML = `<div class="view jobs-view">
+    <header class="page-head">
       <div>
-        <span class="rw-eyebrow">AI Readiness Decision Register</span>
-        <h1>Know what must be true before the next AI move.</h1>
-        <p>Run a structured client conversation across 19 readiness and 27 development questions. Scores, thresholds, gaps and actions are saved locally and export to the same decision register you already use.</p>
-        <div class="row wrap">
-          <button class="btn primary" data-new-assessment>New Assessment</button>
-          <button class="btn" id="rw-go-documents">Open Documents</button>
-        </div>
+        <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> Jobs</div>
+        <h1>Jobs</h1>
+        <p>Run readiness conversations, share a client review link, and keep every comment attached to its item.</p>
       </div>
-      <div class="rw-hero-mark" aria-hidden="true">${icons.shield}<span>100%<br><small>on-device</small></span></div>
-    </section>
-    <div class="grid cols-4 rw-stats">
-      <div class="card stat"><div class="stat-icon">${icons.doc}</div><div><div class="stat-val">${list.length}</div><div class="stat-lbl">Saved assessments</div></div></div>
-      <div class="card stat"><div class="stat-icon">${icons.restore}</div><div><div class="stat-val">${inProgress}</div><div class="stat-lbl">In progress</div></div></div>
-      <div class="card stat"><div class="stat-icon">${icons.shield}</div><div><div class="stat-val">${complete}</div><div class="stat-lbl">Complete</div></div></div>
-      <div class="card stat"><div class="stat-icon">${icons.spark}</div><div><div class="stat-val">${answers}</div><div class="stat-lbl">Readiness answers logged</div></div></div>
+      ${headerCta}
+    </header>
+    <div class="jobs-toolbar">
+      <div class="segmented" role="tablist" aria-label="Job status">
+        <button class="seg-btn ${tab === "active" ? "active" : ""}" data-jobs-tab="active" role="tab" aria-selected="${tab === "active"}">
+          Active <span class="seg-count">${activeJobs.length}</span>
+        </button>
+        <button class="seg-btn ${tab === "completed" ? "active" : ""}" data-jobs-tab="completed" role="tab" aria-selected="${tab === "completed"}">
+          Completed <span class="seg-count">${completedJobs.length}</span>
+        </button>
+      </div>
+      <span class="jobs-note">${list.length} saved job${list.length === 1 ? "" : "s"} on this PC</span>
     </div>
-    <div class="view-head" style="margin-top:26px"><div><h2>Saved assessments</h2><p>Resume a conversation, duplicate a baseline for another client, or export a completed decision register.</p></div></div>
-    <div class="rw-assessments">${cards}</div>
+    <section class="job-list" aria-label="${tab === "completed" ? "Completed jobs" : "Active jobs"}">
+      ${rows || empty}
+    </section>
   </div>`;
+
   $$("[data-new-assessment]").forEach((b) => b.onclick = () => go("readiness/new"));
-  $("#rw-go-documents").onclick = () => go("files");
-  $$(".rw-assessment").forEach((card) => {
+  $$("[data-jobs-tab]").forEach((b) => b.onclick = () => go(`readiness?tab=${b.dataset.jobsTab}`));
+  const activeBtn = $("[data-open-active]");
+  if (activeBtn) activeBtn.onclick = () => go("readiness?tab=active");
+  $$(".job-row").forEach((card) => {
     const id = Number(card.dataset.id);
+    const completed = card.dataset.kind === "completed";
     card.addEventListener("click", (e) => {
-      if (e.target.closest("[data-resume], [data-duplicate], [data-delete]")) return;
-      go(`readiness/${id}`);
+      if (e.target.closest("button, summary, .overflow-menu")) return;
+      go(completed ? `review/${id}` : `readiness/${id}`);
     });
-    $("[data-resume]", card).onclick = () => go(`readiness/${id}`);
-    $("[data-duplicate]", card).onclick = (e) => rwDuplicate(id, e.currentTarget);
-    $("[data-delete]", card).onclick = (e) => rwDelete(id, e.currentTarget);
+    const resume = $("[data-resume]", card);
+    if (resume) resume.onclick = () => go(`readiness/${id}`);
+    const viewReview = $("[data-view-review]", card);
+    if (viewReview) viewReview.onclick = () => go(`review/${id}`);
+    const menu = $(".overflow", card);
+    const closeMenu = () => { if (menu) menu.open = false; };
+    const clientPage = $("[data-client-page]", card);
+    if (clientPage) clientPage.onclick = (e) => { closeMenu(); rwOpenClientPage(id, e.currentTarget); };
+    const copyLink = $("[data-copy-link]", card);
+    if (copyLink) copyLink.onclick = (e) => { closeMenu(); rwCopyClientLink(id, e.currentTarget); };
+    const duplicate = $("[data-duplicate]", card);
+    if (duplicate) duplicate.onclick = (e) => { closeMenu(); rwDuplicate(id, e.currentTarget); };
+    const del = $("[data-delete]", card);
+    if (del) del.onclick = (e) => { closeMenu(); rwDelete(id, e.currentTarget); };
   });
+}
+
+document.addEventListener("click", (event) => {
+  if (event.target.closest(".overflow")) return;
+  $$(".overflow[open]").forEach((menu) => { menu.open = false; });
+});
+
+async function rwOpenClientPage(id, btn) {
+  await busy(btn, async () => {
+    try {
+      await api(`/api/readiness/${id}/open-client-page`, { method: "POST" });
+      rwMarkShared(id);
+      toast("<b>Client page opened.</b> Hand the laptop over, or use Copy Link to send it.", "ok");
+    } catch (e) { toast(esc(e.message), "bad"); }
+  });
+}
+
+async function rwCopyClientLink(id, btn) {
+  await busy(btn, async () => {
+    try {
+      const shared = await api(`/api/readiness/${id}/share`, { method: "POST" });
+      await copyText(shared.url);
+      rwMarkShared(id);
+      toast("<b>Client review link copied.</b> Open it on this laptop when your client is ready to comment.", "ok");
+    } catch (e) { toast(esc(e.message), "bad"); }
+  });
+}
+
+function rwMarkShared(id) {
+  if (RW.data && RW.id === id && RW.data.assessment &&
+      (!RW.data.assessment.client_review_status || RW.data.assessment.client_review_status === "none")) {
+    RW.data.assessment.client_review_status = "shared";
+    const status = $("#rw-client-status");
+    if (status) status.innerHTML = rwClientStatusHtml(RW.data.assessment);
+  }
+  const card = $(`.job-row[data-id="${id}"]`);
+  const chip = card ? $("[data-review-chip]", card) : null;
+  if (chip) {
+    chip.className = "status-pill attention";
+    chip.textContent = "Awaiting client";
+  }
+}
+
+function rwClientStatusHtml(a) {
+  const reviewer = a.client_reviewer_name ? esc(a.client_reviewer_name) : "your client";
+  if (a.client_review_status === "completed") {
+    return `<b>Review submitted.</b> ${reviewer} submitted ${a.client_submitted_at ? esc(fmtIso(a.client_submitted_at)) : "their review"}.
+      Comments are saved against each item.`;
+  }
+  if (a.client_review_status === "shared") {
+    return `<b>Shared with your client.</b> Waiting for them to submit their review and comments.`;
+  }
+  return `Not shared yet. The client page shows a plain-English summary and the client's own comments — never your private notes.`;
 }
 
 async function rwDuplicate(id, btn) {
@@ -561,6 +886,12 @@ async function rwAssessment(id, params) {
     RW.explanations = {};
     RW.plan = null;
     RW.planError = "";
+    RW.noteOpen = new Set(Object.entries(data.readiness_responses || {})
+      .filter(([, response]) => String(response?.notes || "").trim())
+      .map(([qid]) => qid));
+    RW.explainOpen = new Set();
+    RW.devOpen = new Set();
+    RW.readinessJump = false;
   }
   const requested = params.get("step");
   RW.tab = RW_STEPS.some(([key]) => key === requested) ? requested : "readiness";
@@ -571,6 +902,18 @@ async function rwAssessment(id, params) {
     const levels = RW.schema.readiness_levels || [];
     const first = levels.findIndex((level) => level.questions.some((q) => rwResp(q.id).score == null));
     RW.level = first >= 0 ? first : 0;
+  }
+  if (changed || params.has("q")) {
+    const questions = rwQuestions();
+    let index = questions.findIndex((q) => rwResp(q.id).score == null);
+    if (params.has("q")) {
+      const requestedQ = params.get("q");
+      const byId = questions.findIndex((q) => q.id === requestedQ);
+      const byIndex = Number(requestedQ);
+      if (byId >= 0) index = byId;
+      else if (Number.isInteger(byIndex) && byIndex >= 0 && byIndex < questions.length) index = byIndex;
+    }
+    RW.readinessIndex = index >= 0 ? index : 0;
   }
   rwRenderShell();
 }
@@ -584,25 +927,25 @@ function rwRenderShell() {
       <h1>${esc(a.client_name || "Untitled client")}</h1>
       <p>${esc(a.project_name || "Untitled assessment")} · ${esc(a.stage_label || rwStageLabel())} · ${esc(fmtIso(new Date().toISOString()))}</p>
     </div>
-    <div class="rw-crumb no-print"><a href="#readiness">← All assessments</a></div>
-    <div class="rw-title-row">
-      <div style="min-width:0">
-        <div class="rw-eyebrow">AI Readiness assessment</div>
-        <h1>${esc(a.client_name || "Untitled client")}</h1>
-        <p class="rw-title-meta">${esc(a.project_name || "Untitled assessment")} · <span class="tag">${esc(a.stage_label || rwStageLabel())}</span>
-          <span class="tag ${rwStatusClass(a.status)}" data-rw-status>${esc(a.status_label || RW_STATUS_LABELS[a.status] || "Draft")}</span>
-          <span class="muted small" data-rw-updated>Updated ${esc(fmtIso(a.updated_at))}</span></p>
+    <div class="wizard-top no-print">
+      <div class="breadcrumb"><a href="#readiness">Jobs</a> <span aria-hidden="true">/</span> <span>Assessment</span></div>
+      <div class="wizard-heading-row">
+        <div class="wizard-title">
+          <h1>${esc(a.client_name || "Untitled client")}</h1>
+          <div class="wizard-meta">
+            <span>${esc(a.project_name || "Untitled assessment")}</span>
+            <span class="status-pill neutral">${esc(a.stage_label || rwStageLabel())}</span>
+            <span class="status-pill neutral" data-rw-status>${esc(a.status_label || RW_STATUS_LABELS[a.status] || "Draft")}</span>
+            <span class="muted small" data-rw-updated>Updated ${esc(fmtIso(a.updated_at))}</span>
+          </div>
+        </div>
+        <span class="save-state saved" id="rw-save"><i></i>All changes saved</span>
       </div>
-      <div class="row wrap rw-title-actions no-print">
-        <span class="rw-save saved" id="rw-save"><i></i>All changes saved</span>
-        <a class="btn sm" data-rw-export href="/api/readiness/${RW.id}/export/xlsx" download>${icons.dl} Export .xlsx</a>
-        <button class="btn sm" id="rw-print">Print summary</button>
-      </div>
-    </div>
-    <div class="rw-stepper no-print" id="rw-stepper" role="tablist" aria-label="Assessment steps">
-      ${RW_STEPS.map(([key, label], index) => `<button class="rw-step ${RW.tab === key ? "active" : ""}" data-step="${key}" role="tab" aria-selected="${RW.tab === key}">
-        <span class="rw-step-num">${index}</span><span class="rw-step-copy"><b>${label}</b><small data-step-meta="${key}">${esc(labels[key])}</small></span>
-      </button>`).join("")}
+      <nav class="wizard-steps" id="rw-stepper" role="tablist" aria-label="Assessment steps">
+        ${RW_STEPS.map(([key, label], index) => `<button class="wizard-step ${RW.tab === key ? "active" : ""}" data-step="${key}" role="tab" aria-selected="${RW.tab === key}">
+          <span class="wizard-step-num">${index}</span><span class="wizard-step-copy"><b>${label}</b><small data-step-meta="${key}">${esc(labels[key])}</small></span>
+        </button>`).join("")}
+      </nav>
     </div>
     <div id="rw-body"></div>
   </div>`;
@@ -612,7 +955,8 @@ function rwRenderShell() {
     rwFlushAll();
     go(`readiness/${RW.id}?step=${btn.dataset.step}`);
   });
-  $("#rw-print").onclick = () => rwPrint();
+  const printBtn = $("#rw-print");
+  if (printBtn) printBtn.onclick = () => rwPrint();
   rwBindExport(main);
   rwRenderBody();
 }
@@ -666,149 +1010,205 @@ function rwRenderSetup(body) {
 }
 
 /* ------------------------------------------------------------ readiness step */
+function rwCurrentQuestion() {
+  const questions = rwQuestions();
+  if (!questions.length) return null;
+  RW.readinessIndex = Math.max(0, Math.min(questions.length - 1, RW.readinessIndex));
+  return questions[RW.readinessIndex];
+}
+
+function rwLevelForQuestion(q) {
+  return (RW.schema.readiness_levels || []).findIndex(
+    (level) => level.questions.some((item) => item.id === q.id));
+}
+
 function rwUpdateReadinessChrome() {
-  const total = rwQuestions().length;
+  const questions = rwQuestions();
+  const total = questions.length;
   const answered = rwAnswered();
   const percent = total ? Math.round((answered / total) * 100) : 0;
   $$("[data-rw-readiness-count]").forEach((el) => { el.textContent = `${answered} of ${total} answered`; });
   $$("[data-rw-readiness-bar]").forEach((el) => { el.style.width = `${percent}%`; });
   $$("[data-rw-readiness-pct]").forEach((el) => { el.textContent = `${percent}%`; });
-  const active = (RW.schema.readiness_levels || [])[RW.level];
-  if (active) {
-    const scored = $(`[data-rw-level-scored="${active.id}"]`);
-    if (scored) scored.textContent = `${active.questions.filter((q) => rwResp(q.id).score != null).length} of ${active.questions.length} scored in this level`;
+  const q = rwCurrentQuestion();
+  if (q) {
+    const index = questions.findIndex((item) => item.id === q.id);
+    const level = (RW.schema.readiness_levels || [])[rwLevelForQuestion(q)];
+    $$("[data-focus-position]").forEach((el) => { el.textContent = `Question ${index + 1} of ${total}`; });
+    if (level) $$("[data-focus-level]").forEach((el) => { el.textContent = `Level ${level.id}: ${level.name}`; });
   }
-  $$("[data-rw-level-count]").forEach((el) => {
-    const level = (RW.schema.readiness_levels || []).find((item) => item.id === el.dataset.rwLevelCount);
-    if (!level) return;
-    const count = level.questions.filter((q) => rwResp(q.id).score != null).length;
-    el.textContent = `${count}/${level.questions.length}`;
-    el.closest(".rw-level-btn")?.classList.toggle("complete", count === level.questions.length);
-  });
   const meta = $(`[data-step-meta="readiness"]`);
   if (meta) meta.textContent = `${answered}/${total}`;
-}
-
-function rwQuestionCard(q) {
-  const min = rwMin(q);
-  const rec = rwResp(q.id);
-  const score = rec.score;
-  const priority = q.pre_pilot_priority || "Low";
-  const state = min == null ? "not-required" : score == null ? "unanswered" : Number(score) >= Number(min) ? "pass" : "fail";
-  const explanation = RW.explanations[q.id];
-  return `<article class="rw-question ${state}" data-q="${esc(q.id)}" id="rwq-${esc(q.id)}">
-    <div class="rw-question-head">
-      <span class="rw-qnum">${esc(q.id)}</span>
-      <div style="flex:1;min-width:0">
-        <h3>${esc(q.question)}</h3>
-        <div class="row wrap rw-qmeta">
-          <span class="rw-badge priority-${esc(priority.toLowerCase())}">Pre-Pilot priority · ${esc(priority)}</span>
-          ${min == null
-            ? `<span class="rw-badge neutral">No minimum for ${esc(rwStageLabel())}</span>`
-            : `<span class="rw-badge ${state}">${esc(rwStageLabel())} minimum ${min}${score == null ? "" : Number(score) >= Number(min) ? " · met" : " · below"}</span>`}
-        </div>
-      </div>
-      <button type="button" class="btn sm ghost rw-ai no-print" data-explain="${esc(q.id)}">${icons.spark} Explain in plain English</button>
-    </div>
-    <div class="rw-options">
-      ${(q.options || []).map((option, index) => {
-        const parsed = rwOption(option, index);
-        return `<button type="button" class="rw-option ${Number(score) === parsed.score ? "on" : ""}" data-score="${parsed.score}" aria-pressed="${Number(score) === parsed.score}">
-          <span class="rw-opt-num">${parsed.score}</span><span class="rw-opt-text">${esc(parsed.text)}</span>
-        </button>`;
-      }).join("")}
-    </div>
-    <div class="rw-explain-wrap">${explanation ? rwExplainHtml(q.id) : ""}</div>
-    <label class="field rw-notes-label" for="rw-notes-${esc(q.id)}">Consultant notes</label>
-    <textarea class="textarea rw-notes" id="rw-notes-${esc(q.id)}" rows="2" data-notes="${esc(q.id)}" placeholder="Evidence, caveats or follow-up actions…">${esc(rec.notes)}</textarea>
-  </article>`;
 }
 
 function rwExplainHtml(qid) {
   const ex = RW.explanations[qid];
   if (!ex) return "";
   return `<div class="rw-explain">
-    <div class="rw-explain-head"><b>${icons.spark} In plain English</b>
+    <div class="rw-explain-head" data-no-reveal><b>${icons.spark} In plain English</b>
       <button type="button" class="btn sm ghost" data-close-explain="${esc(qid)}" aria-label="Hide explanation">✕</button></div>
     <p>${rwText(ex.explanation)}</p>
-    <div class="rw-example"><b>Practical example</b><span>${rwText(ex.example)}</span></div>
+    <div class="rw-example"><b data-no-reveal>Practical example</b><span>${rwText(ex.example)}</span></div>
   </div>`;
 }
 
 function rwRefreshQuestion(qid) {
-  const el = document.getElementById(`rwq-${qid}`);
+  const body = $("#rw-body");
+  if (!body) return;
   const q = rwQuestion(qid);
-  if (!el || !q) return;
-  el.outerHTML = rwQuestionCard(q);
+  if (!q || q.id !== rwCurrentQuestion()?.id) return;
+  rwRenderReadiness(body);
   rwUpdateReadinessChrome();
 }
 
-function rwRenderReadiness(body) {
+function rwFocusJumpHtml(questions, answered) {
   const levels = RW.schema.readiness_levels || [];
-  RW.level = Math.max(0, Math.min(levels.length - 1, RW.level));
-  const active = levels[RW.level];
-  const total = rwQuestions().length;
+  return `<details class="focus-jump" ${RW.readinessJump ? "open" : ""}>
+    <summary><span>All questions</span><span class="jump-progress">${answered}/${questions.length}</span></summary>
+    <div class="jump-panel">
+      ${levels.map((level) => `<div class="jump-group">
+        <div class="jump-title">Level ${esc(level.id)} · ${esc(level.short_name || level.name)}</div>
+        ${level.questions.map((question) => {
+          const index = questions.findIndex((item) => item.id === question.id);
+          const done = rwResp(question.id).score != null;
+          const current = index === RW.readinessIndex;
+          return `<button type="button" class="jump-row ${current ? "current" : ""} ${done ? "done" : ""}" data-jump-index="${index}">
+            <span class="jump-id">${esc(question.id)}</span>
+            <span class="jump-text">${esc(question.question)}</span>
+            <span class="jump-state" aria-hidden="true">${current ? "•" : done ? "✓" : ""}</span>
+          </button>`;
+        }).join("")}
+      </div>`).join("")}
+    </div>
+  </details>`;
+}
+
+function rwRenderReadiness(body) {
+  // Any reveal aimed at the previous render is cancelled (and unwrapped)
+  // before the fresh, static markup replaces it.
+  cancelAllAiReveals();
+  const questions = rwQuestions();
+  if (!questions.length) {
+    body.innerHTML = `<div class="card empty">No readiness questions were found.</div>`;
+    return;
+  }
+  const q = rwCurrentQuestion();
+  const index = questions.findIndex((item) => item.id === q.id);
+  const levelIndex = rwLevelForQuestion(q);
+  if (levelIndex >= 0) RW.level = levelIndex;
+  const level = (RW.schema.readiness_levels || [])[levelIndex] || {};
+  const total = questions.length;
   const answered = rwAnswered();
   const percent = total ? Math.round((answered / total) * 100) : 0;
-  body.innerHTML = `
-    <div class="rw-progress-card">
-      <div class="row wrap"><div><b>Readiness progress</b><div class="muted small" data-rw-readiness-count>${answered} of ${total} answered</div></div>
-        <span class="spacer"></span><span class="rw-progress-pct" data-rw-readiness-pct>${percent}%</span></div>
-      <div class="rw-meter lg"><i data-rw-readiness-bar style="width:${percent}%"></i></div>
-    </div>
-    <div class="rw-levels" role="tablist" aria-label="Readiness levels">
-      ${levels.map((level, index) => {
-        const count = level.questions.filter((q) => rwResp(q.id).score != null).length;
-        return `<button class="rw-level-btn ${index === RW.level ? "active" : ""} ${count === level.questions.length ? "complete" : ""}" data-level="${index}" role="tab" aria-selected="${index === RW.level}">
-          <span class="rw-level-num">${esc(level.id)}</span>
-          <span class="rw-level-copy"><b>${esc(level.short_name || level.name)}</b><small>${esc(level.name)}</small></span>
-          <span class="rw-level-count" data-rw-level-count="${esc(level.id)}">${count}/${level.questions.length}</span>
-        </button>`;
-      }).join("")}
-    </div>
-    <section class="card rw-section">
-      <header class="rw-section-head">
-        <div class="row wrap"><span class="rw-level-kicker">Level ${esc(active.id)}</span><h2>${esc(active.name)}</h2></div>
-        <p>${esc(active.description || active.heading || "")}</p>
-        <div class="muted small">Score the question against the scale, then record the evidence. Scores save automatically.</div>
-      </header>
-      <div class="rw-questions" id="rw-questions">${active.questions.map(rwQuestionCard).join("")}</div>
-      <footer class="rw-section-foot no-print">
-        <button class="btn" id="rw-prev" ${RW.level === 0 ? "disabled" : ""}>← Previous level</button>
+  const rec = rwResp(q.id);
+  const score = rec.score;
+  const minimum = rwMin(q);
+  const priority = q.pre_pilot_priority || "Low";
+  const noteOpen = RW.noteOpen.has(q.id);
+  const isLast = index === total - 1;
+  const targetHint = minimum == null
+    ? `No ${esc(rwStageLabel())} minimum`
+    : `Target for ${esc(rwStageLabel())}: ${minimum}+`;
+
+  body.innerHTML = `<div class="focus-shell">
+    <header class="focus-head">
+      <div class="focus-head-row">
+        <span class="focus-kicker">AI Readiness</span>
+        ${rwFocusJumpHtml(questions, answered)}
+      </div>
+      <div class="focus-progress-copy">
+        <span data-focus-position>Question ${index + 1} of ${total}</span>
+        <span class="focus-sep" aria-hidden="true">·</span>
+        <span data-focus-level>Level ${esc(level.id || "")}: ${esc(level.name || "")}</span>
         <span class="spacer"></span>
-        <span class="muted small" data-rw-level-scored="${esc(active.id)}">${active.questions.filter((q) => rwResp(q.id).score != null).length} of ${active.questions.length} scored in this level</span>
-        <button class="btn primary" id="rw-next">${RW.level === levels.length - 1 ? "Continue to development" : "Next level →"}</button>
-      </footer>
-    </section>`;
-  $$(".rw-level-btn", body).forEach((btn) => btn.onclick = () => {
-    rwFlushAll();
-    RW.level = Number(btn.dataset.level);
-    rwRenderReadiness(body);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  });
-  $("#rw-prev").onclick = () => {
-    if (RW.level === 0) return;
-    rwFlushAll();
-    RW.level -= 1;
-    rwRenderReadiness(body);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-  $("#rw-next").onclick = () => {
-    rwFlushAll();
-    if (RW.level === levels.length - 1) go(`readiness/${RW.id}?step=development`);
-    else { RW.level += 1; rwRenderReadiness(body); window.scrollTo({ top: 0, behavior: "smooth" }); }
-  };
+        <span class="focus-answered" data-rw-readiness-count>${answered} of ${total} answered</span>
+      </div>
+      <div class="focus-bar" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100" aria-label="Readiness progress">
+        <i data-rw-readiness-bar style="width:${percent}%"></i>
+      </div>
+    </header>
+
+    <section class="focus-card" id="rwq-${esc(q.id)}" data-q="${esc(q.id)}">
+      <div class="focus-question-head">
+        <span class="focus-qid">${esc(q.id)}</span>
+        <h2>${esc(q.question)}</h2>
+        <div class="focus-qmeta">
+          ${priority === "High" ? `<span class="priority-flag">High priority</span>` : ""}
+          <span class="target-hint ${minimum == null ? "quiet" : ""}">${targetHint}</span>
+        </div>
+      </div>
+      <div class="focus-options" id="focus-options" role="radiogroup" aria-label="Score for question ${esc(q.id)}">
+        ${(q.options || []).map((option, optionIndex) => {
+          const parsed = rwOption(option, optionIndex);
+          const on = Number(score) === parsed.score;
+          return `<button type="button" class="focus-option ${on ? "selected" : ""}" data-score="${parsed.score}" role="radio" aria-checked="${on}">
+            <span class="keycap" aria-hidden="true">${parsed.score}</span>
+            <span class="focus-option-text">${esc(parsed.text)}</span>
+            <span class="focus-tick" aria-hidden="true">${on ? "✓" : ""}</span>
+          </button>`;
+        }).join("")}
+      </div>
+      <div class="focus-utility no-print">
+        <button type="button" class="quiet-action" data-explain="${esc(q.id)}">${icons.spark} Explain with AI</button>
+        <button type="button" class="quiet-action" data-note-toggle="${esc(q.id)}" aria-expanded="${noteOpen}">${noteOpen ? "− Hide note" : "+ Add note"}</button>
+      </div>
+      <div class="rw-explain-wrap">${RW.explanations[q.id] ? rwExplainHtml(q.id) : ""}</div>
+      ${noteOpen ? `<div class="focus-note">
+        <label class="field" for="rw-notes-${esc(q.id)}">Consultant note</label>
+        <textarea class="textarea" id="rw-notes-${esc(q.id)}" rows="3" data-notes="${esc(q.id)}" placeholder="Evidence, caveats or follow-up actions…">${esc(rec.notes)}</textarea>
+        <span class="focus-note-hint">Saved automatically. Only you can see this note.</span>
+      </div>` : ""}
+    </section>
+
+    <div class="focus-nav no-print">
+      <button type="button" class="btn" id="rw-focus-prev">← Back</button>
+      <span class="focus-nav-hint">Press 1–5 to choose an answer</span>
+      <span class="spacer"></span>
+      <button type="button" class="btn primary" id="rw-focus-next">${isLast ? "Continue to development" : "Next →"}</button>
+    </div>
+  </div>`;
+
   rwBindReadinessEvents();
 }
 
+function rwGoToQuestion(index) {
+  cancelReadinessAiWork();
+  rwFlushAll();
+  const questions = rwQuestions();
+  RW.readinessIndex = Math.max(0, Math.min(questions.length - 1, index));
+  const body = $("#rw-body");
+  if (body) rwRenderReadiness(body);
+  window.scrollTo({ top: 0, behavior: "smooth" });
+}
+
 function rwBindReadinessEvents() {
-  const root = $("#rw-questions");
+  const root = $("#rw-body");
   if (!root) return;
+  root.querySelector(".focus-jump")?.addEventListener("toggle", (event) => {
+    RW.readinessJump = event.currentTarget.open;
+  });
   root.addEventListener("click", (e) => {
     const option = e.target.closest("[data-score]");
     if (option) {
-      const card = option.closest(".rw-question");
+      const card = option.closest(".focus-card");
       rwSetScore(card.dataset.q, Number(option.dataset.score));
+      return;
+    }
+    const jump = e.target.closest("[data-jump-index]");
+    if (jump) {
+      RW.readinessJump = false;
+      rwGoToQuestion(Number(jump.dataset.jumpIndex));
+      return;
+    }
+    const noteToggle = e.target.closest("[data-note-toggle]");
+    if (noteToggle) {
+      const qid = noteToggle.dataset.noteToggle;
+      if (RW.noteOpen.has(qid)) RW.noteOpen.delete(qid);
+      else RW.noteOpen.add(qid);
+      const body = $("#rw-body");
+      if (body) rwRenderReadiness(body);
+      const textarea = document.getElementById(`rw-notes-${qid}`);
+      if (textarea) textarea.focus();
       return;
     }
     const explain = e.target.closest("[data-explain]");
@@ -816,7 +1216,22 @@ function rwBindReadinessEvents() {
     const close = e.target.closest("[data-close-explain]");
     if (close) {
       const wrap = close.closest(".rw-explain-wrap");
-      if (wrap) wrap.innerHTML = "";
+      if (wrap) { cancelAiReveal(wrap); wrap.innerHTML = ""; }
+      return;
+    }
+    if (e.target.closest("#rw-focus-prev")) {
+      if (RW.readinessIndex === 0) {
+        rwFlushAll();
+        go(`readiness/${RW.id}?step=setup`);
+      } else {
+        rwGoToQuestion(RW.readinessIndex - 1);
+      }
+      return;
+    }
+    if (e.target.closest("#rw-focus-next")) {
+      rwFlushAll();
+      if (RW.readinessIndex >= rwQuestions().length - 1) go(`readiness/${RW.id}?step=development`);
+      else rwGoToQuestion(RW.readinessIndex + 1);
     }
   });
   root.addEventListener("input", (e) => {
@@ -881,23 +1296,54 @@ async function rwExplain(qid) {
   if (!card) return;
   const box = card.querySelector(".rw-explain-wrap");
   if (!box) return;
-  if (RW.explanations[qid]) { box.innerHTML = rwExplainHtml(qid); return; }
-  if (box.querySelector(".rw-explain.loading")) return;
+  if (RW.explainPending.has(qid)) return;
+  if (RW.explanations[qid]) {
+    box.innerHTML = rwExplainHtml(qid);
+    await revealWordsSmoothly(box, { cached: true });
+    return;
+  }
   const id = RW.id;
-  box.innerHTML = `<div class="rw-explain loading">${spinner}<span>Asking local AI to explain this question…</span></div>`;
-  try {
-    const r = await api(`/api/readiness/${id}/explain`, { method: "POST", body: { question_id: qid } });
-    if (RW.id !== id) return;
-    RW.explanations[qid] = r;
+  try { RW.explainController?.abort(); } catch { /* already settled */ }
+  const controller = trackAiController(makeAiAbortController());
+  RW.explainController = controller;
+  RW.explainPending.add(qid);
+  // A SQLite-cached explanation answers almost instantly, so only show the
+  // shimmer after a short beat: cached replies never flash a skeleton.
+  const shimmerTimer = setTimeout(() => {
     const fresh = document.getElementById(`rwq-${qid}`)?.querySelector(".rw-explain-wrap");
-    if (fresh) fresh.innerHTML = rwExplainHtml(qid);
-  } catch (e) {
-    if (RW.id !== id) return;
+    if (fresh && RW.id === id) fresh.innerHTML = `<div class="rw-explain">${aiShimmerHtml()}</div>`;
+  }, 220);
+  const showError = (e) => {
     const fresh = document.getElementById(`rwq-${qid}`)?.querySelector(".rw-explain-wrap");
     if (fresh) fresh.innerHTML = `<div class="rw-explain error">
       <div><b>${e.status === 503 ? "Local AI is offline" : "Could not get an explanation"}</b>
         <p>${esc(e.message)}</p><p class="small">You can keep scoring manually. Nothing is blocked.</p></div>
       <button type="button" class="btn sm" data-explain="${esc(qid)}">Try again</button></div>`;
+  };
+  try {
+    const r = await api(`/api/readiness/${id}/explain`, {
+      method: "POST", body: { question_id: qid }, signal: controller.signal,
+    });
+    clearTimeout(shimmerTimer);
+    if (RW.id !== id) return;
+    RW.explanations[qid] = {
+      question_id: qid, explanation: r.explanation || "", example: r.example || "",
+      cached: Boolean(r.cached),
+    };
+    const fresh = document.getElementById(`rwq-${qid}`)?.querySelector(".rw-explain-wrap");
+    if (!fresh) return;
+    fresh.innerHTML = rwExplainHtml(qid);
+    await revealWordsSmoothly(fresh, { cached: Boolean(r.cached) });
+  } catch (e) {
+    clearTimeout(shimmerTimer);
+    if (e && e.name === "AbortError") return;
+    if (RW.id !== id) return;
+    showError(e);
+  } finally {
+    clearTimeout(shimmerTimer);
+    RW.explainPending.delete(qid);
+    if (RW.explainController === controller) RW.explainController = null;
+    untrackAiController(controller);
   }
 }
 
@@ -931,22 +1377,38 @@ function rwDevStatusButtons(qid) {
 
 function rwDevCard(q) {
   const rec = rwDev(q.id);
-  const [bucket, label] = rwDevBadge(q);
-  return `<article class="rw-dev-question" data-dq="${esc(q.id)}" id="rwd-${esc(q.id)}">
-    <div class="rw-dev-head">
-      <span class="rw-qnum">${esc(q.id)}</span>
-      <div style="flex:1;min-width:0"><h3>${esc(q.question)}</h3>
-        <div class="row wrap rw-qmeta"><span class="rw-badge dev-${bucket}">${esc(label)}</span>
-          ${q.can_be_developed_during_pilot ? `<span class="rw-badge neutral">During pilot · ${esc(q.can_be_developed_during_pilot)}</span>` : ""}
-          ${q.can_be_developed_after_pilot ? `<span class="rw-badge neutral">After pilot · ${esc(q.can_be_developed_after_pilot)}</span>` : ""}
-        </div></div>
-      <div class="rw-status" role="group" aria-label="Development status">${rwDevStatusButtons(q.id)}</div>
+  const [bucket] = rwDevBadge(q);
+  const open = RW.devOpen.has(q.id);
+  const detailId = `rwd-detail-${String(q.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+  const filled = Boolean(String(rec.owner || "").trim() || String(rec.response_text || "").trim());
+  const tag = bucket === "must"
+    ? `<span class="dev-tag must">Must-have before pilot</span>`
+    : bucket === "later"
+      ? `<span class="dev-tag">After pilot</span>`
+      : `<span class="dev-tag">Around the pilot</span>`;
+  return `<article class="dev-row ${open ? "open" : ""}" data-dq="${esc(q.id)}" id="rwd-${esc(q.id)}">
+    <div class="dev-row-main">
+      <button type="button" class="dev-open" data-dev-expand aria-expanded="${open}" aria-controls="${detailId}">
+        <span class="dev-id">${esc(q.id)}</span>
+        <span class="dev-copy">
+          <span class="dev-question">${esc(q.question)}</span>
+          <span class="dev-tags">${tag}<span class="dev-dot ${filled ? "" : "hidden"}" aria-label="Owner or evidence added" title="Owner or evidence added"></span></span>
+        </span>
+      </button>
+      <div class="dev-status" role="group" aria-label="Status for ${esc(q.id)}">${rwDevStatusButtons(q.id)}</div>
+      <button type="button" class="dev-chevron" data-dev-expand aria-expanded="${open}" aria-controls="${detailId}" aria-label="${open ? "Hide" : "Show"} owner and evidence for ${esc(q.id)}">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
     </div>
-    <div class="rw-dev-fields">
-      <div><label class="field" for="rw-owner-${esc(q.id)}">Owner</label>
-        <input class="input" id="rw-owner-${esc(q.id)}" data-owner="${esc(q.id)}" value="${esc(rec.owner)}" placeholder="Name or team"></div>
-      <div><label class="field" for="rw-devtext-${esc(q.id)}">Response / evidence</label>
-        <textarea class="textarea" id="rw-devtext-${esc(q.id)}" rows="2" data-devtext="${esc(q.id)}" placeholder="What exists today, and what still needs to be done?">${esc(rec.response_text)}</textarea></div>
+    <div class="dev-detail" id="${detailId}" ${open ? "" : "hidden"}>
+      <div class="dev-field">
+        <label class="field" for="rw-owner-${esc(q.id)}">Owner</label>
+        <input class="input" id="rw-owner-${esc(q.id)}" data-owner="${esc(q.id)}" value="${esc(rec.owner)}" placeholder="Name or team">
+      </div>
+      <div class="dev-field">
+        <label class="field" for="rw-devtext-${esc(q.id)}">Evidence / response</label>
+        <textarea class="textarea" id="rw-devtext-${esc(q.id)}" rows="3" data-devtext="${esc(q.id)}" placeholder="What exists today, and what still needs to be done?">${esc(rec.response_text)}</textarea>
+      </div>
     </div>
   </article>`;
 }
@@ -959,35 +1421,50 @@ function rwRenderDevelopment(body) {
   const percent = total ? Math.round((done / total) * 100) : 0;
   const filterCounts = { all: total, must: 0, partly: 0, later: 0 };
   all.forEach((q) => { filterCounts[rwDevBucket(q)] += 1; });
-  const filter = RW_DEV_FILTERS.some(([key]) => key === RW.devFilter) ? RW.devFilter : "all";
+  const filter = RW_DEV_FILTERS.some(([key]) => key === RW.devFilter) ? RW.devFilter : "must";
   const visible = filter === "all" ? all : all.filter((q) => rwDevBucket(q) === filter);
   const groups = (RW.schema.development_foundations || []).map((foundation) => ({
     foundation,
     questions: foundation.questions.filter((q) => visible.some((item) => item.id === q.id)),
   })).filter((group) => group.questions.length);
 
-  body.innerHTML = `
-    <div class="rw-progress-card">
-      <div class="row wrap"><div><b>Development progress</b><div class="muted small" data-rw-dev-count>${done} of ${total} complete or N/A</div></div>
-        <span class="spacer"></span><span class="rw-progress-pct" data-rw-dev-pct>${percent}%</span></div>
-      <div class="rw-meter lg"><i data-rw-dev-bar style="width:${percent}%"></i></div>
-      <div class="row wrap rw-dev-summary">
-        <span class="tag ok" data-rw-dev-tag="complete" data-rw-dev-label="complete">${counts.complete} complete</span>
-        <span class="tag warn" data-rw-dev-tag="in_progress" data-rw-dev-label="in progress">${counts.in_progress} in progress</span>
-        <span class="tag" data-rw-dev-tag="not_started" data-rw-dev-label="not started">${counts.not_started} not started</span>
-        <span class="tag" data-rw-dev-tag="na" data-rw-dev-label="N/A">${counts.na} N/A</span>
+  body.innerHTML = `<div class="dev-shell">
+    <header class="dev-head">
+      <div class="dev-head-copy">
+        <span class="focus-kicker">Development</span>
+        <h1>What needs to be in place</h1>
+        <p>Work through the checklist foundation by foundation. Statuses save as you go.</p>
+      </div>
+      <div class="dev-progress">
+        <span class="dev-progress-value" data-rw-dev-pct>${percent}%</span>
+        <span class="dev-progress-label" data-rw-dev-count>${done} of ${total} complete or N/A</span>
+        <div class="focus-bar"><i data-rw-dev-bar style="width:${percent}%"></i></div>
+      </div>
+    </header>
+    <div class="dev-toolbar">
+      <div class="segmented" role="group" aria-label="Filter development questions">
+        ${RW_DEV_FILTERS.map(([key, label]) => `<button type="button" class="seg-btn ${filter === key ? "active" : ""}" data-dev-filter="${key}" aria-pressed="${filter === key}">${esc(label)} <span class="seg-count">${filterCounts[key]}</span></button>`).join("")}
+      </div>
+      <div class="dev-counts" aria-label="Status totals">
+        <span class="dev-count" data-rw-dev-tag="complete" data-rw-dev-label="complete">${counts.complete} complete</span>
+        <span class="dev-count" data-rw-dev-tag="in_progress" data-rw-dev-label="in progress">${counts.in_progress} in progress</span>
+        <span class="dev-count" data-rw-dev-tag="not_started" data-rw-dev-label="not started">${counts.not_started} not started</span>
+        <span class="dev-count" data-rw-dev-tag="na" data-rw-dev-label="N/A">${counts.na} N/A</span>
       </div>
     </div>
-    <div class="chips rw-dev-filters" role="group" aria-label="Filter development questions">
-      ${RW_DEV_FILTERS.map(([key, label]) => `<button type="button" class="chip ${filter === key ? "on" : ""}" data-dev-filter="${key}" aria-pressed="${filter === key}">${esc(label)} <span class="rw-chip-count">${filterCounts[key]}</span></button>`).join("")}
+    <div class="dev-list" id="rw-dev-list">
+      ${groups.length ? groups.map(({ foundation, questions }) => {
+        const groupDone = questions.filter((q) => ["complete", "na"].includes(rwDev(q.id).status)).length;
+        return `<section class="dev-group">
+          <header class="dev-group-head">
+            <div><span class="dev-group-id">${esc(foundation.id)}</span><h2>${esc(foundation.name)}</h2></div>
+            <span class="dev-group-count">${groupDone}/${questions.length} done</span>
+          </header>
+          <div class="dev-rows">${questions.map(rwDevCard).join("")}</div>
+        </section>`;
+      }).join("") : `<div class="card empty">No development questions match this filter.</div>`}
     </div>
-    <div class="rw-dev-list" id="rw-dev-list">
-      ${groups.length ? groups.map(({ foundation, questions }) => `<section class="card rw-dev-section">
-        <header class="rw-dev-section-head"><div><span class="rw-eyebrow">Foundation ${esc(foundation.id)}</span><h2>${esc(foundation.name)}</h2></div>
-          <span class="muted small">${questions.length} question${questions.length === 1 ? "" : "s"}</span></header>
-        ${questions.map(rwDevCard).join("")}
-      </section>`).join("") : `<div class="card empty">No development questions match this filter.</div>`}
-    </div>`;
+  </div>`;
   $$("[data-dev-filter]", body).forEach((btn) => btn.onclick = () => {
     rwFlushAll();
     RW.devFilter = btn.dataset.devFilter;
@@ -996,14 +1473,40 @@ function rwRenderDevelopment(body) {
   rwBindDevelopmentEvents();
 }
 
+function rwPaintDevIndicator(qid) {
+  const row = document.getElementById(`rwd-${qid}`);
+  if (!row) return;
+  const rec = rwDev(qid);
+  const filled = Boolean(String(rec.owner || "").trim() || String(rec.response_text || "").trim());
+  row.querySelector(".dev-dot")?.classList.toggle("hidden", !filled);
+}
+
+function rwToggleDevDetail(row) {
+  const qid = row.dataset.dq;
+  const detail = $(".dev-detail", row);
+  const open = !detail.hidden;
+  detail.hidden = open;
+  row.classList.toggle("open", !open);
+  if (open) RW.devOpen.delete(qid);
+  else RW.devOpen.add(qid);
+  $$("[data-dev-expand]", row).forEach((btn) => btn.setAttribute("aria-expanded", String(!open)));
+}
+
 function rwBindDevelopmentEvents() {
   const root = $("#rw-dev-list");
   if (!root) return;
   root.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-dev-status]");
-    if (!btn) return;
-    const card = btn.closest("[data-dq]");
-    rwSetDevStatus(card.dataset.dq, btn.dataset.devStatus);
+    const statusBtn = e.target.closest("[data-dev-status]");
+    if (statusBtn) {
+      const card = statusBtn.closest("[data-dq]");
+      rwSetDevStatus(card.dataset.dq, statusBtn.dataset.devStatus);
+      return;
+    }
+    const expand = e.target.closest("[data-dev-expand]");
+    if (expand) {
+      const row = expand.closest("[data-dq]");
+      if (row) rwToggleDevDetail(row);
+    }
   });
   root.addEventListener("input", (e) => {
     const owner = e.target.closest("[data-owner]");
@@ -1013,6 +1516,7 @@ function rwBindDevelopmentEvents() {
     const rec = rwDev(qid), id = RW.id;
     if (owner) rec.owner = owner.value;
     if (text) rec.response_text = text.value;
+    rwPaintDevIndicator(qid);
     rwSaveState("Saving…", "saving");
     rwQueue(`dev:${id}:${qid}`, () => rwSaveDevNotes(id, qid), 550);
   });
@@ -1141,12 +1645,104 @@ async function rwRenderSummary(body) {
   }
 }
 
+function rwLevelTarget(level) {
+  const source = (RW.schema.readiness_levels || []).find((item) => item.id === level.id);
+  const minimums = (source?.questions || []).map((q) => rwMin(q)).filter((value) => value != null);
+  const average = minimums.length
+    ? minimums.reduce((sum, value) => sum + Number(value), 0) / minimums.length
+    : 0;
+  return { average, percent: Math.round(average / 5 * 100) };
+}
+
+function rwOnTrackGroups() {
+  const readiness = rwQuestions().map((q) => {
+    const score = rwResp(q.id).score;
+    if (score == null) return null;
+    const minimum = rwMin(q);
+    if (minimum != null && Number(score) < Number(minimum)) return null;
+    return {
+      id: q.id,
+      title: q.question,
+      detail: minimum == null ? `${score}/5 · no stage minimum` : `${score}/5 · meets ${minimum}+`,
+      group: q.level_name || "Readiness",
+    };
+  }).filter(Boolean);
+  const development = rwDevelopment().map((q) => {
+    const status = rwDev(q.id).status;
+    if (!["complete", "na"].includes(status)) return null;
+    return {
+      id: q.id,
+      title: q.question,
+      detail: status === "na" ? "Not applicable" : "Complete",
+      group: q.foundation_name || "Development",
+    };
+  }).filter(Boolean);
+  return { readiness, development, total: readiness.length + development.length };
+}
+
+function rwSummaryVerdict(summary) {
+  const stage = summary.stage_label;
+  if (summary.verdict === "ready") {
+    return {
+      status: "ready",
+      statusLabel: "Ready",
+      headline: `Ready for ${stage} — nothing is blocking you.`,
+      line: "Every minimum standard and must-have item for this stage is covered. This assessment is ready to share.",
+    };
+  }
+  if (summary.verdict === "gaps_to_close") {
+    const count = summary.readiness.failed;
+    return {
+      status: "attention",
+      statusLabel: "Needs Attention",
+      headline: `Almost ready for ${stage} — ${count} readiness item${count === 1 ? "" : "s"} below target.`,
+      line: "The must-have items are covered. Close the remaining standards below, then re-check the summary.",
+    };
+  }
+  const count = (summary.counts?.critical || 0) + (summary.counts?.development || 0);
+  return {
+    status: "action",
+    statusLabel: "Action Required",
+    headline: `Not ready for ${stage} yet — ${count} priority item${count === 1 ? "" : "s"} to close.`,
+    line: "These are the items most likely to slow a pilot down. Resolve them first, then return to this summary.",
+  };
+}
+
+function rwOnTrackRow(item) {
+  return `<div class="ontrack-row">
+    <span class="ontrack-id">${esc(item.id)}</span>
+    <span class="ontrack-copy"><b>${esc(item.title)}</b><small>${esc(item.group)} · ${esc(item.detail)}</small></span>
+    <span class="status-pill ready">Ready</span>
+  </div>`;
+}
+
+function rwExceptionRow(item, group) {
+  const isBlocking = group === "critical" || group === "development";
+  return `<article class="exception-row">
+    <span class="exception-id">${esc(item.question_id)}</span>
+    <div class="exception-copy">
+      <h3>${esc(item.title)}</h3>
+      <p>${esc(item.detail)}${item.owner ? ` · Owner: ${esc(item.owner)}` : ""}</p>
+    </div>
+    <span class="status-pill ${isBlocking ? "action" : "attention"}">${isBlocking ? "Action Required" : "Needs Attention"}</span>
+    <button type="button" class="quiet-action" data-open-exception="${esc(item.type)}" data-exception-id="${esc(item.question_id)}">Review</button>
+  </article>`;
+}
+
 function rwDrawSummary(body, summary) {
+  cancelAllAiReveals();
   const a = RW.data.assessment;
-  const verdictClass = summary.verdict === "ready" ? "ok" : summary.verdict === "gaps_to_close" ? "warn" : "bad";
   const groups = summary.action_groups || {};
   const actions = summary.actions || [];
   const noActions = actions.length === 0;
+  const verdict = rwSummaryVerdict(summary);
+  const onTrack = rwOnTrackGroups();
+  const exceptionGroups = [
+    ["critical", "High-priority gaps", groups.critical || []],
+    ["readiness", "Other readiness gaps", groups.readiness || []],
+    ["development", "Required before pilot", groups.development || []],
+  ].filter(([, , items]) => items.length);
+
   body.innerHTML = `
     <div class="rw-print-only rw-print-summary-head">
       <div><b>Overall verdict</b><span>${esc(summary.verdict_label)}</span></div>
@@ -1154,72 +1750,133 @@ function rwDrawSummary(body, summary) {
       <div><b>Readiness thresholds</b><span>${summary.readiness.passed}/${summary.readiness.required} met</span></div>
       <div><b>Required before pilot</b><span>${summary.development.required_complete}/${summary.development.required_total} complete</span></div>
     </div>
-    <section class="rw-verdict ${verdictClass}">
-      <div class="rw-verdict-mark">${summary.verdict === "ready" ? "✓" : summary.verdict === "gaps_to_close" ? "!" : "×"}</div>
-      <div style="flex:1;min-width:0">
-        <span class="rw-eyebrow">Verdict · ${esc(summary.stage_label)}</span>
-        <h2>${esc(summary.verdict_label)}</h2>
-        <p>${esc(summary.verdict_reason)}</p>
-      </div>
-      <div class="rw-verdict-stat"><b>${summary.readiness.passed}<small>/${summary.readiness.required}</small></b><span>thresholds met</span></div>
-    </section>
-    <div class="grid cols-4 rw-stats rw-summary-stats">
-      <div class="card stat"><div class="stat-icon">${icons.shield}</div><div><div class="stat-val">${summary.counts.critical}</div><div class="stat-lbl">High-priority gaps</div></div></div>
-      <div class="card stat"><div class="stat-icon">${icons.doc}</div><div><div class="stat-val">${summary.readiness.answered}/${summary.readiness.total}</div><div class="stat-lbl">Readiness answered</div></div></div>
-      <div class="card stat"><div class="stat-icon">${icons.restore}</div><div><div class="stat-val">${summary.development.done}/${summary.development.total}</div><div class="stat-lbl">Development done</div></div></div>
-      <div class="card stat"><div class="stat-icon">${icons.spark}</div><div><div class="stat-val">${actions.length}</div><div class="stat-lbl">Actions to close</div></div></div>
-    </div>
-    <div class="rw-summary-grid">
-      <section class="card card-pad rw-score-card">
-        <div class="row wrap"><div><h2>Readiness by level</h2><p class="muted small">Average score out of 5, with stage thresholds met.</p></div><span class="spacer"></span><span class="tag">${esc(summary.stage_label)}</span></div>
-        <div class="rw-score-list">
-          ${(summary.levels || []).map((level) => `<div class="rw-score-row">
-            <div class="rw-score-label"><b>Level ${esc(level.id)} · ${esc(level.short_name)}</b><span class="muted small">${level.passed}/${level.required} thresholds · ${level.answered}/${level.total} answered</span></div>
-            <div class="rw-meter"><i style="width:${level.average_percent}%"></i></div>
-            <div class="rw-score-value">${level.average}<small>/5</small></div>
-          </div>`).join("")}
+
+    <div class="summary-shell">
+      <section class="verdict-hero ${verdict.status}">
+        <div class="verdict-main">
+          <span class="verdict-eyebrow">Verdict · ${esc(summary.stage_label)}</span>
+          <h1>${esc(verdict.headline)}</h1>
+          <p>${esc(verdict.line)}</p>
+          <div class="verdict-meta">
+            <span class="status-pill ${verdict.status}">${verdict.statusLabel}</span>
+            <span>${summary.readiness.passed}/${summary.readiness.required} thresholds met</span>
+            <span>${summary.development.required_complete}/${summary.development.required_total} must-haves complete</span>
+          </div>
         </div>
-        <p class="muted small" style="margin:12px 0 0">${summary.stage === "pilot" ? "At Pilot, question 1.5 has no minimum, so 18 questions carry a threshold." : "Every readiness question carries a threshold at this stage."}</p>
+        <div class="verdict-stat" aria-label="Thresholds met">
+          <b>${summary.readiness.passed}<small>/${summary.readiness.required}</small></b>
+          <span>thresholds met</span>
+        </div>
       </section>
-      <section class="card card-pad rw-dev-score-card">
-        <div class="row wrap"><div><h2>Development progress</h2><p class="muted small">Six foundations, ${summary.development.total} questions.</p></div><span class="spacer"></span><span class="rw-progress-pct">${summary.development.progress_percent}%</span></div>
-        <div class="rw-meter lg" style="margin-top:14px"><i style="width:${summary.development.progress_percent}%"></i></div>
-        <div class="rw-dev-summary" style="margin-top:12px"><span class="tag ok">${summary.development.complete} complete</span><span class="tag warn">${summary.development.in_progress} in progress</span>
-          <span class="tag">${summary.development.not_started} not started</span><span class="tag">${summary.development.na} N/A</span></div>
-        <div class="rw-dev-required"><b>${summary.development.required_complete}/${summary.development.required_total}</b>
-          <span>must-have items complete before pilot${summary.development.required_na ? ` · ${summary.development.required_na} marked N/A` : ""}</span></div>
-        ${summary.development.required_incomplete ? `<div class="rw-inline-warn">${summary.development.required_incomplete} required-before-pilot item${summary.development.required_incomplete === 1 ? " is" : "s are"} still open.</div>` : `<div class="rw-inline-ok">All must-have development items are covered.</div>`}
-      </section>
-    </div>
-    <section class="rw-actions-section">
-      <div class="view-head" style="margin-bottom:12px"><div><h2>Prioritised action list</h2>
-        <p>High-priority pre-pilot gaps come first, then other readiness thresholds, then required-before-pilot development items.</p></div></div>
-      ${noActions ? `<div class="card rw-clear"><div class="rw-verdict-mark">✓</div><div><b>No gaps to close.</b><p class="muted small">Every threshold and required development item is covered for this stage.</p></div></div>` : `
-        ${rwActionGroup("Do first · high-priority pre-pilot gaps", "These carry the greatest delivery risk. Close them before committing to the pilot.", groups.critical || [])}
-        ${rwActionGroup("Other readiness gaps", "Below the minimum for the selected stage, but not flagged high priority.", groups.readiness || [])}
-        ${rwActionGroup("Required before pilot · development", "Must-have development items that are not yet complete or marked N/A.", groups.development || [])}`}
-    </section>
-    <section class="card card-pad rw-plan no-print">
-      <div class="row wrap"><div><h2>30–60–90 day action plan</h2>
-        <p class="muted small">Optional. Local AI drafts a remediation sequence from the failed and incomplete items only.</p></div>
+
+      <div class="summary-actions no-print">
+        <button class="btn primary" id="rw-open-client">${icons.open} Open Client Page</button>
+        <a class="btn" data-rw-export href="/api/readiness/${RW.id}/export/xlsx" download>${icons.dl} Export Excel</a>
+        <button class="btn" id="rw-print-bottom" type="button">Print PDF</button>
+        <button class="btn" id="rw-plan-btn" type="button" data-busy="Drafting locally…" ${noActions ? "disabled" : ""}>${icons.spark} Draft Action Plan</button>
         <span class="spacer"></span>
-        <button class="btn accent" id="rw-plan-btn" data-busy="Drafting locally…" ${noActions ? "disabled" : ""}>${icons.spark} Draft Action Plan</button></div>
-      <div id="rw-plan-out" style="margin-top:14px">${rwPlanHtml()}</div>
-    </section>
-    <div class="row wrap rw-summary-actions no-print">
-      <a class="btn" data-rw-export href="/api/readiness/${RW.id}/export/xlsx" download>${icons.dl} Export .xlsx</a>
-      <button class="btn" id="rw-print-bottom">Print summary</button>
-      <span class="spacer"></span>
-      ${summary.assessment_status === "complete"
-        ? `<button class="btn" id="rw-reopen">Reopen assessment</button>`
-        : `<button class="btn primary" id="rw-complete">Mark assessment complete</button>`}
+        ${a.client_review_status === "completed" ? `<button class="btn" id="rw-view-client-review" type="button">View client comments</button>` : ""}
+      </div>
+      <div class="summary-client-line no-print">
+        <span id="rw-client-status">${rwClientStatusHtml(a)}</span>
+        <button type="button" class="quiet-action" id="rw-copy-client">Copy client link</button>
+      </div>
+
+      <section class="summary-section">
+        <div class="summary-section-head">
+          <div><h2>Readiness by level</h2><p>Average score out of 5. The marker shows the ${esc(summary.stage_label)} target.</p></div>
+          <span class="status-pill neutral">${esc(summary.stage_label)}</span>
+        </div>
+        <div class="readiness-bars">
+          ${(summary.levels || []).map((level) => {
+            const target = rwLevelTarget(level);
+            const percent = Math.max(0, Math.min(100, Number(level.average_percent) || 0));
+            return `<div class="readiness-bar-row">
+              <div class="readiness-bar-label"><b>${esc(level.short_name)}</b><span>${Number(level.average || 0).toFixed(1)}<small>/5</small></span></div>
+              <div class="readiness-bar-track" title="${esc(level.short_name)}: ${Number(level.average || 0).toFixed(1)} out of 5; target ${target.average.toFixed(1)}">
+                <i style="width:${percent}%"></i>
+                <span class="target-marker" style="left:${Math.max(0, Math.min(99, target.percent))}%" aria-hidden="true"></span>
+              </div>
+              <div class="readiness-bar-target">Target ${target.average.toFixed(1)}</div>
+            </div>`;
+          }).join("")}
+        </div>
+      </section>
+
+      <section class="summary-section exceptions-section" id="rw-exceptions">
+        <div class="summary-section-head">
+          <div><h2>Needs attention first</h2><p>Failed thresholds and must-have blockers, in the order we would tackle them.</p></div>
+          ${actions.length ? `<span class="status-pill attention">${actions.length} open</span>` : ""}
+        </div>
+        ${noActions ? `<div class="summary-clear">
+          <span class="summary-clear-mark" aria-hidden="true">✓</span>
+          <div><h3>No gaps to close.</h3><p>Every threshold and required development item is covered for this stage.</p></div>
+        </div>` : exceptionGroups.map(([key, label, items]) => `<div class="exception-group">
+          <div class="exception-group-head"><h3>${esc(label)}</h3><span>${items.length}</span></div>
+          ${items.map((item) => rwExceptionRow(item, key)).join("")}
+        </div>`).join("")}
+      </section>
+
+      <details class="ontrack" ${onTrack.total ? "" : "open"}>
+        <summary>
+          <span><b>On track</b> <span class="ontrack-count">(${onTrack.total} item${onTrack.total === 1 ? "" : "s"})</span></span>
+          <small>Passing thresholds and completed development items</small>
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </summary>
+        <div class="ontrack-body">
+          ${onTrack.readiness.length ? `<div class="ontrack-group"><h3>Readiness</h3>${onTrack.readiness.map(rwOnTrackRow).join("")}</div>` : ""}
+          ${onTrack.development.length ? `<div class="ontrack-group"><h3>Development</h3>${onTrack.development.map(rwOnTrackRow).join("")}</div>` : ""}
+          ${onTrack.total ? "" : `<p class="muted">Nothing is on track yet. Answer the readiness questions and update the development checklist.</p>`}
+        </div>
+      </details>
+
+      <section class="summary-plan no-print" id="rw-plan-panel">
+        <div class="summary-section-head">
+          <div><h2>30–60–90 day action plan</h2><p>Optional. Local AI drafts a calm remediation sequence from the open items only.</p></div>
+          <span class="status-pill neutral">Optional</span>
+        </div>
+        <div id="rw-plan-out">${rwPlanHtml() || `<p class="muted">Use <b>Draft Action Plan</b> above to sequence the open items into a 30–60–90 day plan.</p>`}</div>
+      </section>
+
+      <footer class="summary-foot no-print">
+        <a class="quiet-action" href="#readiness">← Back to Jobs</a>
+        <span class="save-state" id="rw-save"><i></i>All changes saved</span>
+        <span class="spacer"></span>
+        ${summary.assessment_status === "complete"
+          ? `<span class="status-pill ready">Assessment complete</span><button class="quiet-action" id="rw-reopen" type="button">Reopen assessment</button>`
+          : `<button class="quiet-action" id="rw-complete" type="button">Mark assessment complete</button>`}
+      </footer>
     </div>`;
+
   $("#rw-print-bottom").onclick = () => window.print();
   rwBindExport(body);
+  $("#rw-open-client").onclick = (e) => rwOpenClientPage(RW.id, e.currentTarget);
+  $("#rw-copy-client").onclick = (e) => rwCopyClientLink(RW.id, e.currentTarget);
+  const viewClientReview = $("#rw-view-client-review");
+  if (viewClientReview) viewClientReview.onclick = () => go(`review/${RW.id}`);
   const planBtn = $("#rw-plan-btn");
-  if (planBtn && !noActions) planBtn.onclick = (e) => rwDraftPlan(e.currentTarget);
+  if (planBtn && !noActions) planBtn.onclick = (e) => {
+    $("#rw-plan-panel")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    rwDraftPlan(e.currentTarget);
+  };
   const retry = $("#rw-plan-retry");
   if (retry) retry.onclick = () => rwDraftPlan(retry);
+  $$("[data-open-exception]", body).forEach((button) => {
+    button.onclick = () => {
+      const type = button.dataset.openException;
+      const qid = button.dataset.exceptionId;
+      rwFlushAll();
+      if (type === "development") {
+        RW.devOpen.add(qid);
+        go(`readiness/${RW.id}?step=development`);
+        setTimeout(() => {
+          document.getElementById(`rwd-${qid}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+        }, 350);
+      } else {
+        go(`readiness/${RW.id}?step=readiness&q=${encodeURIComponent(qid)}`);
+      }
+    };
+  });
   const complete = $("#rw-complete");
   if (complete) complete.onclick = (e) => rwSetAssessmentStatus("complete", e.currentTarget);
   const reopen = $("#rw-reopen");
@@ -1230,31 +1887,45 @@ async function rwDraftPlan(btn) {
   const id = RW.id;
   const out = $("#rw-plan-out");
   if (!out) return;
+  try { RW.planController?.abort(); } catch { /* already settled */ }
+  const controller = trackAiController(makeAiAbortController());
+  RW.planController = controller;
+  const planSeq = ++RW.planSeq;
   RW.planError = "";
-  out.innerHTML = `<div class="rw-explain loading">${spinner}<span>Local AI is reading the failed and incomplete items…</span></div>`;
+  RW.plan = null;
+  cancelAiReveal(out);
+  out.innerHTML = aiShimmerHtml();
   await busy(btn, async () => {
     try {
-      const r = await api(`/api/readiness/${id}/action-plan`, { method: "POST" });
-      if (RW.id !== id) return;
+      const r = await api(`/api/readiness/${id}/action-plan`, {
+        method: "POST", signal: controller.signal,
+      });
+      if (RW.id !== id || RW.planSeq !== planSeq) return;
+      const target = $("#rw-plan-out");
+      if (!target) return;
       if (!r.plan) {
         RW.plan = null;
-        const target = $("#rw-plan-out");
-        if (target) target.innerHTML = `<div class="rw-inline-ok">${esc(r.message || "No gaps to plan.")}</div>`;
+        target.innerHTML = `<div class="rw-inline-ok">${esc(r.message || "No gaps to plan.")}</div>`;
         return;
       }
       RW.plan = r.plan;
-      const target = $("#rw-plan-out");
-      if (target) target.innerHTML = rwPlanHtml();
+      target.innerHTML = rwPlanHtml();
+      await revealWordsSmoothly(target);
     } catch (e) {
-      if (RW.id !== id) return;
+      if (e && e.name === "AbortError") return;
+      if (RW.id !== id || RW.planSeq !== planSeq) return;
       RW.planError = e.status === 503
         ? "Local AI is offline. Start it in Settings, or use the prioritised list above and try again later."
         : e.message;
+      RW.plan = null;
       const target = $("#rw-plan-out");
       if (target) {
         target.innerHTML = rwPlanHtml();
         $("#rw-plan-retry")?.addEventListener("click", () => rwDraftPlan($("#rw-plan-retry")));
       }
+    } finally {
+      if (RW.planController === controller) RW.planController = null;
+      untrackAiController(controller);
     }
   });
 }
@@ -1273,57 +1944,171 @@ async function rwSetAssessmentStatus(status, btn) {
   });
 }
 
+async function rwClientReviewView(id) {
+  await rwSettleSaves();
+  let data;
+  try {
+    data = await api(`/api/readiness/${id}/client-review`);
+  } catch (e) {
+    main.innerHTML = `<div class="view"><div class="card empty"><h2>Client review not found</h2>
+      <p class="muted">${esc(e.message)}</p><a class="btn" href="#readiness?tab=completed">Back to Jobs</a></div></div>`;
+    return;
+  }
+  const a = data.assessment;
+  const summary = data.summary || {};
+  const comments = data.comments || [];
+  const commentMap = new Map(comments.map(
+    (comment) => [`${comment.item_type}:${comment.item_id}`, comment]));
+  const items = (data.items || []).map((item) => ({
+    ...item,
+    comment: commentMap.get(`${item.item_type}:${item.item_id}`) || null,
+  }));
+  const commentedItems = items.filter((item) => item.comment && String(item.comment.comment_text || "").trim());
+  const general = comments.find((comment) => comment.item_type === "general");
+  let showAll = false;
+
+  main.innerHTML = `<div class="view rw-view rw-review-view">
+    <div class="rw-crumb no-print"><a href="#readiness?tab=completed">← Back to Jobs</a></div>
+    <div class="rw-review-head">
+      <div style="min-width:0">
+        <span class="rw-eyebrow">Client review &amp; comments</span>
+        <h1>${esc(a.client_name || "Untitled client")}</h1>
+        <p class="rw-title-meta">${esc(a.project_name || "Untitled job")} · <span class="tag">${esc(a.stage_label)}</span>
+          <span class="tag ${a.client_review_status === "completed" ? "ok" : "warn"}">${esc(rwReviewLabel(a.client_review_status))}</span></p>
+      </div>
+      <div class="row wrap rw-review-head-actions no-print">
+        <button class="btn" id="rw-review-back">Back to Jobs</button>
+        <button class="btn primary" id="rw-review-reopen">Reopen / Edit Job</button>
+      </div>
+    </div>
+    <div class="rw-review-overview">
+      <div><b>${esc(a.client_reviewer_name || "Name not provided")}</b><span>Client reviewer</span></div>
+      <div><b>${esc(a.client_submitted_at ? fmtIso(a.client_submitted_at) : "Not submitted yet")}</b><span>Submitted</span></div>
+      <div><b>${comments.length}</b><span>Comments saved</span></div>
+      <div><b>${esc(summary.verdict_label || "—")}</b><span>Verdict</span></div>
+      <div><b>${summary.readiness ? `${summary.readiness.passed}/${summary.readiness.required}` : "—"}</b><span>Thresholds met</span></div>
+    </div>
+    ${general ? `<section class="card rw-review-general">
+      <div class="rw-eyebrow">Overall comment</div>
+      <p class="rw-review-general-text">${esc(general.comment_text)}</p>
+      <div class="rw-review-comment-author">${general.author_name ? `${esc(general.author_name)} · ` : ""}Updated ${esc(fmtIso(general.updated_at))}</div>
+    </section>` : ""}
+    <div class="rw-review-toolbar">
+      <div class="seg" role="group" aria-label="Which items to show">
+        <button type="button" class="on" data-review-filter="commented">Commented items <span class="rw-chip-count">${commentedItems.length}</span></button>
+        <button type="button" data-review-filter="all">All items <span class="rw-chip-count">${items.length}</span></button>
+      </div>
+      <span class="muted small">${commentedItems.length ? "Every comment stays attached to its readiness or development item." : "No item comments were left. Use All items to review the assessment."}</span>
+    </div>
+    <div class="rw-review-list" id="rw-review-list"></div>
+  </div>`;
+
+  const draw = () => {
+    const list = $("#rw-review-list");
+    const visible = showAll ? items : commentedItems;
+    if (!visible.length) {
+      list.innerHTML = `<div class="card rw-review-empty"><b>No commented items to show.</b>
+        <p class="muted small">${general ? "The client left an overall comment above, but no item-level comments." : "The client has not left item-level comments."}</p></div>`;
+      return;
+    }
+    list.innerHTML = visible.map((item) => {
+      const badgeClass = item.badge === "Ready" ? "pass"
+        : item.badge === "Required Before Pilot" ? "dev-must" : "fail";
+      const bucket = item.item_type === "readiness"
+        ? esc(item.level_name || "Readiness")
+        : esc(item.foundation_name || "Development");
+      const score = item.item_type === "readiness"
+        ? (item.score == null ? "Not yet assessed" : `${item.score}/5 · ${item.score_label}`)
+        : item.status_label;
+      const detail = item.item_type === "readiness"
+        ? `Stage minimum ${item.minimum == null ? "none" : `${item.minimum}/5`}`
+        : (item.required_before_pilot ? "Required before pilot" : "Lower priority");
+      const comment = item.comment;
+      return `<article class="rw-review-item">
+        <div class="rw-review-item-head">
+          <div class="rw-review-item-title">
+            <span class="rw-qnum">${esc(item.item_id)}</span>
+            <div>
+              <h3>${esc(item.title)}</h3>
+              <div class="rw-review-item-meta"><span>${bucket}</span><span>${esc(score)}</span><span>${esc(detail)}</span></div>
+            </div>
+          </div>
+          <span class="rw-badge ${badgeClass}">${esc(item.badge)}</span>
+        </div>
+        ${comment ? `<div class="rw-review-comment">${esc(comment.comment_text)}</div>
+          <div class="rw-review-comment-author">${comment.author_name ? `${esc(comment.author_name)} · ` : ""}Updated ${esc(fmtIso(comment.updated_at))}</div>`
+          : `<div class="rw-review-comment empty">No comment on this item.</div>`}
+      </article>`;
+    }).join("");
+  };
+
+  $$("[data-review-filter]").forEach((button) => {
+    button.onclick = () => {
+      showAll = button.dataset.reviewFilter === "all";
+      $$("[data-review-filter]").forEach((b) => b.classList.toggle("on", b === button));
+      draw();
+    };
+  });
+  $("#rw-review-back").onclick = () => go("readiness?tab=completed");
+  $("#rw-review-reopen").onclick = (e) => busy(e.currentTarget, async () => {
+    try {
+      await api(`/api/readiness/${id}`, { method: "PATCH", body: { status: "in_progress" } });
+      toast("Job reopened for editing. The client review stays saved.", "ok");
+      go(`readiness/${id}?step=readiness`);
+    } catch (err) { toast(esc(err.message), "bad"); }
+  });
+  draw();
+}
+
 routes.readiness = async (id, params) => {
-  if (!id) return rwDashboard();
+  if (!id) return rwDashboard(params);
   if (id === "new") return rwSetupNew();
   const numeric = Number(String(id).split("/")[0]);
-  if (!Number.isInteger(numeric) || numeric <= 0) return rwDashboard();
+  if (!Number.isInteger(numeric) || numeric <= 0) return rwDashboard(params);
   return rwAssessment(numeric, params);
 };
 
-/* ============================================================ search */
-const SEARCH_TYPES = [["all", "All"], ["docx", "Word (.docx)"], ["xlsx", "Excel (.xlsx)"], ["pdf", "PDF (.pdf)"]];
-const searchHref = (q, ext = "all") => `search?q=${encodeURIComponent(q)}${ext && ext !== "all" ? `&ext=${encodeURIComponent(ext)}` : ""}`;
-
-routes.search = async (_, params) => {
-  const q = params.get("q") || "";
-  const requestedExt = (params.get("ext") || "all").toLowerCase();
-  const ext = SEARCH_TYPES.some(([value]) => value === requestedExt) ? requestedExt : "all";
-  main.innerHTML = `<div class="view"><div class="view-head"><div><h1>Search</h1><p>Fast local search across every Word paragraph, Excel row and PDF page. No AI needed.</p></div></div>
-    <form class="row" id="search-form" style="margin-bottom:12px"><input class="input" id="search-q" value="${esc(q)}" placeholder="Search for a client, a clause, a number…" style="height:40px">
-      <button class="btn primary" style="height:40px">Search</button>
-      <button class="btn" type="button" id="search-ask" style="height:40px">${icons.spark} Ask instead</button></form>
-    <div class="chips" id="search-filters" role="group" aria-label="Filter by file type">
-      ${SEARCH_TYPES.map(([value, label]) => `<button type="button" class="chip ${ext === value ? "on" : ""}" data-ext="${value}" aria-pressed="${ext === value}">${label}</button>`).join("")}
-    </div>
-    <div class="card" id="search-results"></div></div>`;
-  $("#search-form").onsubmit = (e) => { e.preventDefault(); go(searchHref($("#search-q").value.trim(), ext)); };
-  $("#search-ask").onclick = () => go(`ask?q=${encodeURIComponent($("#search-q").value.trim())}`);
-  $$("#search-filters .chip").forEach((b) => b.onclick = () => go(searchHref($("#search-q").value.trim(), b.dataset.ext)));
-  const box = $("#search-results");
-  if (!q) { box.innerHTML = `<div class="empty">Type a search above. Try <a href="#search?q=readiness">readiness</a>, <a href="#search?q=fixed%20fee">fixed fee</a> or <a href="#search?q=Privacy%20Officer">Privacy Officer</a>.</div>`; return; }
-  const t0 = performance.now();
-  const res = await api(`/api/search?q=${encodeURIComponent(q)}&ext=${encodeURIComponent(ext)}`);
-  const ms = Math.round(performance.now() - t0);
-  box.innerHTML = `<div class="card-head"><span class="muted small">${res.length} result(s) in ${ms} ms</span></div>` + (res.length ? res.map((r) => `
-    <div class="result" data-id="${r.doc_id}" data-loc="${esc(r.locator)}">${fileIcon(r.ext.slice(1))}
-      <div style="min-width:0"><div class="row"><b>${esc(r.name)}</b><span class="tag">${esc(r.label || r.locator)}</span></div>
-      <div class="snip">${highlight(r.snippet)}</div><div class="muted small" style="margin-top:4px">${esc(r.rel_path)}</div></div></div>`).join("")
-    : `<div class="empty">No matches for “${esc(q)}”.</div>`);
-  $$(".result", box).forEach((r) => r.onclick = () => go(`doc/${r.dataset.id}?loc=${encodeURIComponent(r.dataset.loc)}`));
+routes.review = async (id) => {
+  const numeric = Number(String(id).split("/")[0]);
+  if (!Number.isInteger(numeric) || numeric <= 0) return rwDashboard();
+  return rwClientReviewView(numeric);
 };
+
+/* ============================================================ search */
+const SEARCH_TYPES = [["all", "All types"], ["docx", "Word"], ["xlsx", "Excel"], ["pdf", "PDF"]];
+const searchHref = (q, ext = "all") => `files?q=${encodeURIComponent(q)}${ext && ext !== "all" ? `&ext=${encodeURIComponent(ext)}` : ""}`;
+
+routes.search = async (_, params) => routes.files(null, params);
 
 /* ============================================================ ask */
 const chatLog = [];
+let askSeq = 0;
+let activeAskController = null;
+let activeAskRevealContainer = null;
 routes.ask = async (_, params) => {
   const docs = await api("/api/documents");
-  main.innerHTML = `<div class="view ask-view"><div class="view-head"><div><h1>Ask</h1>
-      <p>Answers come only from your files, with citations. Your question and the matching passages are processed by Local AI on this PC.</p></div>
-      <select class="select" id="ask-scope" style="width:300px"><option value="">All accessible files</option>${docs.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("")}</select></div>
-    <div class="chat" id="chat"></div>
-    <div class="ask-bar"><form class="ask-box" id="ask-form"><textarea id="ask-q" rows="1" placeholder="Ask a question about your documents…"></textarea>
-      <button class="btn accent" id="ask-send">${icons.spark} Ask</button></form>
-      <div class="suggest">${["What is the fixed fee for the SA Water program?", "Which AI use cases are Ready to Scale?", "What does our policy say about PROTECTED data?", "When is D2 due for the City of Adelaide?"].map((s) => `<button type="button">${esc(s)}</button>`).join("")}</div></div></div>`;
+  main.innerHTML = `<div class="view ask-view">
+    <header class="page-head">
+      <div>
+        <div class="breadcrumb"><a href="#files">Documents</a> <span aria-hidden="true">/</span> Ask AI</div>
+        <h1>Ask AI</h1>
+        <p>Answers come only from your files, with citations. Everything is processed on this PC.</p>
+      </div>
+      <label class="ask-scope"><span>Search scope</span>
+        <select class="select" id="ask-scope"><option value="">All documents</option>${docs.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("")}</select>
+      </label>
+    </header>
+    <div class="ask-shell">
+      <div class="chat" id="chat" aria-live="polite"></div>
+      <div class="ask-composer">
+        <form class="ask-box" id="ask-form">
+          <textarea id="ask-q" rows="2" placeholder="Ask a question about your documents…" aria-label="Ask a question about your documents"></textarea>
+          <button class="btn primary" id="ask-send">${icons.spark} Ask</button>
+        </form>
+        <div class="suggest">${["What is the fixed fee for the SA Water program?", "Which AI use cases are Ready to Scale?", "What does our policy say about PROTECTED data?", "When is D2 due for the City of Adelaide?"].map((s) => `<button type="button">${esc(s)}</button>`).join("")}</div>
+      </div>
+    </div>
+  </div>`;
   const chat = $("#chat");
   chatLog.forEach((m) => chat.insertAdjacentHTML("beforeend", m));
   chat.scrollTop = chat.scrollHeight;
@@ -1337,17 +2122,59 @@ routes.ask = async (_, params) => {
 };
 
 async function askQuestion(q, docId, chat) {
+  // A new question supersedes any generation/reveal still in flight so two
+  // answers can never collide in the chat.
+  try { activeAskController?.abort(); } catch { /* already settled */ }
+  if (activeAskRevealContainer) cancelAiReveal(activeAskRevealContainer);
+  const controller = trackAiController(makeAiAbortController());
+  activeAskController = controller;
+  const mySeq = ++askSeq;
   const qHtml = `<div class="bubble q">${esc(q)}</div>`;
   chat.insertAdjacentHTML("beforeend", qHtml); chatLog.push(qHtml);
   const pending = document.createElement("div");
-  pending.className = "bubble a"; pending.innerHTML = `<span class="typing"><i></i><i></i><i></i></span> <span class="muted small">Searching locally, then asking ${esc(state.health?.ai?.model || "local AI")}…</span>`;
+  pending.className = "bubble a"; pending.innerHTML = aiShimmerHtml();
   chat.appendChild(pending); chat.scrollTop = chat.scrollHeight;
+  const body = { question: q, doc_id: docId ? Number(docId) : null };
+  let logPushed = false;
+  const pushLog = () => {
+    if (!logPushed) { logPushed = true; chatLog.push(pending.outerHTML); }
+  };
+  const fadeCitations = () => {
+    pending.querySelectorAll(".ai-citations").forEach((el) => el.classList.add("ai-fade-in"));
+  };
   try {
-    const r = await api("/api/ask", { method: "POST", body: { question: q, doc_id: docId ? Number(docId) : null } });
+    const r = await api("/api/ask", { method: "POST", body, signal: controller.signal });
+    if (mySeq !== askSeq) {
+      // Superseded while generating: keep the finished answer on its own
+      // bubble (unrevealed) and leave the newer question untouched.
+      pending.innerHTML = renderAnswer(r);
+      fadeCitations();
+      pushLog();
+      return;
+    }
     pending.innerHTML = renderAnswer(r);
-  } catch (e) { pending.innerHTML = `<b>Could not answer.</b> ${esc(e.message)}`; }
-  chatLog.push(pending.outerHTML);
-  chat.scrollTop = chat.scrollHeight;
+    const answerEl = pending.querySelector(".answer");
+    if (r.ai && r.answer && answerEl) {
+      activeAskRevealContainer = answerEl;
+      await revealWordsSmoothly(answerEl);
+      if (activeAskRevealContainer === answerEl) activeAskRevealContainer = null;
+    }
+    fadeCitations();
+  } catch (e) {
+    if (e && e.name === "AbortError") {
+      if (pending.isConnected) {
+        pending.innerHTML = `<span class="muted small">This question was replaced by a newer one.</span>`;
+        pushLog();
+      }
+      return;
+    }
+    pending.innerHTML = `<b>Could not answer.</b> ${esc(e.message)}`;
+  } finally {
+    if (activeAskController === controller) activeAskController = null;
+    untrackAiController(controller);
+  }
+  pushLog();
+  if (pending.isConnected) chat.scrollTop = chat.scrollHeight;
 }
 
 function renderAnswer(r) {
@@ -1355,14 +2182,14 @@ function renderAnswer(r) {
   let head;
   if (r.ai && r.answer) {
     const txt = esc(r.answer).replace(/\[(\d+)\]/g, (m, n) => `<span class="cite" data-n="${n}">${n}</span>`);
-    head = `<div class="answer">${txt}</div>${cited.size ? `<div class="row" style="margin-top:8px">${[...cited].map((n) => `<span class="cite" data-n="${n}">${n}</span>`).join("")}<span class="muted small">confidence: ${esc(r.confidence || "–")}</span></div>` : ""}`;
+    head = `<div class="answer">${txt}</div>${cited.size ? `<div class="row ai-citations" style="margin-top:8px">${[...cited].map((n) => `<span class="cite" data-n="${n}">${n}</span>`).join("")}<span class="muted small">confidence: ${esc(r.confidence || "–")}</span></div>` : ""}`;
   } else if (r.error) {
     head = `<div class="row" style="align-items:flex-start"><span class="tag warn">Local AI offline</span><span class="muted small">${esc(r.error)}</span></div><p style="margin:8px 0 0">Here are the most relevant passages found by local search:</p>`;
   } else head = `<div class="answer">${esc(r.answer)}</div>`;
   const src = (r.sources || []).map((s, i) => `<div class="source ${cited.has(i + 1) ? "cited" : ""}" data-doc="${s.doc_id}" data-loc="${esc(s.locator)}" data-src="${i + 1}">
       <div class="row"><span class="cite">${i + 1}</span><b>${esc(s.name)}</b><span class="tag">${esc(s.label || s.locator)}</span></div>
       <div class="muted small" style="margin-top:4px">${highlight(s.snippet || s.content.slice(0, 200))}</div></div>`).join("");
-  return head + (src ? `<div class="sources">${src}</div>` : "");
+  return head + (src ? `<div class="sources ai-citations">${src}</div>` : "");
 }
 
 function bindCitations(root) {
@@ -1375,17 +2202,113 @@ function bindCitations(root) {
 }
 
 /* ============================================================ files */
-routes.files = async () => {
+routes.files = async (_, params) => {
+  params = params || new URLSearchParams();
+  const q = (params.get("q") || "").trim();
+  const requestedExt = (params.get("ext") || "all").toLowerCase();
+  const ext = SEARCH_TYPES.some(([value]) => value === requestedExt) ? requestedExt : "all";
   const docs = await api("/api/documents");
-  main.innerHTML = `<div class="view"><div class="view-head"><div><h1>Documents</h1><p>Everything in your selected workspace. Changes on disk are re-indexed automatically.</p></div>
-    <button class="btn" id="reindex">${icons.restore} Re-index now</button></div>
-    <div class="card"><table class="data"><thead><tr><th>Name</th><th>Folder</th><th>Type</th><th>Size</th><th>Modified</th><th></th></tr></thead><tbody>
-    ${docs.map((d) => `<tr data-id="${d.id}" style="cursor:pointer"><td><div class="row">${fileIcon(d.ext.slice(1))}<b>${esc(d.name)}</b></div></td>
-      <td class="muted">${esc(folderOf(d.rel_path))}</td><td><span class="tag ${d.ext.slice(1)}">${d.ext.slice(1).toUpperCase()}</span></td>
-      <td class="muted">${fmtSize(d.size)}</td><td class="muted">${ago(d.mtime)}</td><td><button class="btn sm" data-office>${icons.open} ${esc(openLabel(d.ext))}</button></td></tr>`).join("")}
-    </tbody></table></div></div>`;
-  $$("tr[data-id]").forEach((tr) => tr.onclick = (e) => { if (e.target.closest("[data-office]")) openInOffice(tr.dataset.id); else go(`doc/${tr.dataset.id}`); });
-  $("#reindex").onclick = (e) => busy(e.currentTarget, async () => { await api("/api/reindex", { method: "POST" }); await refreshHealth(); toast("Index rebuilt", "ok"); routes.files(); });
+  const filteredDocs = ext === "all" ? docs : docs.filter((doc) => doc.ext.slice(1) === ext);
+  let results = null;
+  let elapsed = 0;
+  if (q) {
+    const t0 = performance.now();
+    results = await api(`/api/search?q=${encodeURIComponent(q)}&ext=${encodeURIComponent(ext)}`);
+    elapsed = Math.round(performance.now() - t0);
+  }
+  const resultHtml = (results || []).map((r) => `
+    <button type="button" class="search-result" data-id="${r.doc_id}" data-loc="${esc(r.locator)}">
+      ${fileIcon(r.ext.slice(1))}
+      <span class="search-result-copy">
+        <span class="search-result-title"><b>${esc(r.name)}</b><span class="result-locator">${esc(r.label || r.locator)}</span></span>
+        <span class="snip">${highlight(r.snippet)}</span>
+        <span class="result-path">${esc(r.rel_path)}</span>
+      </span>
+      <span class="row-arrow" aria-hidden="true">→</span>
+    </button>`).join("");
+  const docHtml = filteredDocs.map((d) => `
+    <div class="doc-row" data-id="${d.id}">
+      ${fileIcon(d.ext.slice(1))}
+      <div class="doc-row-copy"><b>${esc(d.name)}</b><span>${esc(folderOf(d.rel_path))} · ${fmtSize(d.size)} · modified ${ago(d.mtime)}</span></div>
+      <span class="doc-type">${esc(d.ext.slice(1).toUpperCase())}</span>
+      <button type="button" class="quiet-action" data-office>${icons.open} ${esc(openLabel(d.ext))}</button>
+      <span class="row-arrow" aria-hidden="true">→</span>
+    </div>`).join("");
+
+  main.innerHTML = `<div class="view docs-view">
+    <header class="page-head">
+      <div>
+        <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> Documents</div>
+        <h1>Documents</h1>
+        <p>Search every Word paragraph, Excel row and PDF page, or ask a question across your files.</p>
+      </div>
+      <button class="btn" id="reindex" type="button">${icons.restore} Re-index</button>
+    </header>
+    <form class="doc-search" id="doc-search-form" role="search">
+      <span class="doc-search-icon" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+      </span>
+      <input class="input" id="doc-search-input" value="${esc(q)}" placeholder="Search for a client, a clause, a number…" autocomplete="off" aria-label="Search documents">
+      ${q ? `<button type="button" class="quiet-action" id="doc-clear">Clear</button>` : ""}
+      <button class="btn primary" type="submit">Search</button>
+      <button class="btn" type="button" id="doc-ask">${icons.spark} Ask AI</button>
+    </form>
+    <div class="docs-toolbar">
+      <div class="segmented" role="group" aria-label="Filter by file type">
+        ${SEARCH_TYPES.map(([value, label]) => `<button type="button" class="seg-btn ${ext === value ? "active" : ""}" data-ext="${value}" aria-pressed="${ext === value}">${esc(label)}</button>`).join("")}
+      </div>
+      <span class="docs-meta">${q
+        ? `${results.length} result${results.length === 1 ? "" : "s"} in ${elapsed} ms`
+        : `${filteredDocs.length} file${filteredDocs.length === 1 ? "" : "s"} in this workspace`}</span>
+    </div>
+    <section class="docs-panel" aria-label="${q ? "Search results" : "Documents"}">
+      ${q
+        ? (resultHtml || `<div class="empty-state compact">
+            <span class="empty-icon" aria-hidden="true">${icons.doc}</span>
+            <h2>No matches for “${esc(q)}”</h2>
+            <p>Try a shorter phrase, or ask a question instead.</p>
+            <button class="btn" type="button" id="empty-ask">${icons.spark} Ask AI</button>
+          </div>`)
+        : (docHtml || `<div class="empty-state compact">
+            <span class="empty-icon" aria-hidden="true">${icons.doc}</span>
+            <h2>No documents yet</h2>
+            <p>Add Word, Excel or PDF files to your workspace folder, then re-index.</p>
+            <button class="btn" type="button" id="empty-reindex">Re-index now</button>
+          </div>`)}
+    </section>
+  </div>`;
+
+  $("#doc-search-form").onsubmit = (e) => {
+    e.preventDefault();
+    go(searchHref($("#doc-search-input").value.trim(), ext));
+  };
+  $("#doc-ask").onclick = () => {
+    const question = $("#doc-search-input").value.trim();
+    go(question ? `ask?q=${encodeURIComponent(question)}` : "ask");
+  };
+  const clear = $("#doc-clear");
+  if (clear) clear.onclick = () => go("files");
+  const emptyAsk = $("#empty-ask");
+  if (emptyAsk) emptyAsk.onclick = () => go(`ask?q=${encodeURIComponent(q)}`);
+  $$(".seg-btn[data-ext]", main).forEach((button) => button.onclick = () => go(searchHref(q, button.dataset.ext)));
+  $$(".search-result", main).forEach((row) => row.onclick = () => go(`doc/${row.dataset.id}?loc=${encodeURIComponent(row.dataset.loc)}`));
+  $$(".doc-row", main).forEach((row) => {
+    row.onclick = (e) => {
+      if (e.target.closest("[data-office]")) return;
+      go(`doc/${row.dataset.id}`);
+    };
+    const office = $("[data-office]", row);
+    if (office) office.onclick = (e) => { e.stopPropagation(); openInOffice(row.dataset.id); };
+  });
+  const reindex = (button) => busy(button, async () => {
+    await api("/api/reindex", { method: "POST" });
+    await refreshHealth();
+    toast("Index rebuilt", "ok");
+    routes.files(null, params);
+  });
+  $("#reindex").onclick = (e) => reindex(e.currentTarget);
+  const emptyReindex = $("#empty-reindex");
+  if (emptyReindex) emptyReindex.onclick = (e) => reindex(e.currentTarget);
 };
 
 /* ============================================================ document workspace */
@@ -1580,9 +2503,30 @@ function drawAskTab(body) {
   $("#doc-ask-form").onsubmit = (e) => {
     e.preventDefault();
     const q = $("#doc-ask-q").value.trim(); if (!q) return;
+    const out = $("#doc-ask-out");
+    try { drawAskTab._controller?.abort(); } catch { /* already settled */ }
+    const controller = trackAiController(makeAiAbortController());
+    drawAskTab._controller = controller;
+    const mySeq = (drawAskTab._seq = (drawAskTab._seq || 0) + 1);
+    const previousAnswer = out.querySelector(".answer");
+    if (previousAnswer) cancelAiReveal(previousAnswer);
+    out.innerHTML = `<div class="bubble a" style="max-width:none">${aiShimmerHtml()}</div>`;
     busy(e.submitter || $("#doc-ask-form button"), async () => {
-      const r = await api("/api/ask", { method: "POST", body: { question: q, doc_id: ws.doc.id } });
-      $("#doc-ask-out").innerHTML = `<div class="bubble a" style="max-width:none">${renderAnswer(r)}</div>`;
+      try {
+        const r = await api("/api/ask", { method: "POST", body: { question: q, doc_id: ws.doc.id }, signal: controller.signal });
+        if (drawAskTab._seq !== mySeq) return;
+        out.innerHTML = `<div class="bubble a" style="max-width:none">${renderAnswer(r)}</div>`;
+        const answerEl = out.querySelector(".answer");
+        if (r.ai && r.answer && answerEl) await revealWordsSmoothly(answerEl);
+        out.querySelectorAll(".ai-citations").forEach((el) => el.classList.add("ai-fade-in"));
+      } catch (err) {
+        if (err && err.name === "AbortError") return;
+        if (drawAskTab._seq !== mySeq) return;
+        out.innerHTML = `<div class="bubble a" style="max-width:none"><b>Could not answer.</b> ${esc(err.message)}</div>`;
+      } finally {
+        if (drawAskTab._controller === controller) drawAskTab._controller = null;
+        untrackAiController(controller);
+      }
     });
   };
 }
@@ -1649,12 +2593,12 @@ routes.conflicts = async () => go("settings?tab=conflicts");
 routes.vault = async () => go("settings?tab=recovery");
 routes.audit = async () => go("settings?tab=activity");
 
-const cf = { id: null, data: null, choices: {}, intent: "" };
+const cf = { id: null, data: null, choices: {}, intent: "", showOriginal: {} };
 
 routes.conflict = async (id) => {
   main.innerHTML = `<div class="view"><div class="empty">${spinner} Analysing both versions…</div></div>`;
   const data = await api(`/api/conflicts/${id}`);
-  if (cf.id !== Number(id)) Object.assign(cf, { id: Number(id), choices: {}, intent: "" });
+  if (cf.id !== Number(id)) Object.assign(cf, { id: Number(id), choices: {}, intent: "", showOriginal: {} });
   cf.data = data;
   drawConflict();
 };
@@ -1667,98 +2611,170 @@ function drawConflict() {
   const auto = changes.filter((x) => x.kind !== "clash");
   const res = c.resolution ? JSON.parse(c.resolution) : null;
   const unit = ext === ".xlsx" ? "cell" : "section";
-  main.innerHTML = `<div class="view">
+  const subtitle = !open
+    ? "This conflict has been resolved. Both original files stay backed up."
+    : clashes.length
+      ? `Edited on both PC and Phone — choose which wording to keep for ${clashes.length} ${unit}${clashes.length === 1 ? "" : "s"} below.`
+      : "Edited on both PC and Phone — no overlapping sections need a decision, so everything can be merged automatically.";
+  const initialPending = open ? clashes.filter((x) => { const s = cf.choices[x.id]; return !s || !s.choice || ((s.choice === "ai" || s.choice === "manual") && s.text == null); }).length : 0;
+  main.innerHTML = `<div class="view conflict-view">
     <div class="doc-head">${fileIcon(extOf(name))}<div class="meta"><div class="muted small"><a href="#settings?tab=conflicts">Sync Conflicts</a> / #${c.id}</div><h1>${esc(name)}</h1>
-      <div class="muted small">Saved on PC and on Phone from the same original · detected ${fmtIso(c.created_at)}</div></div><span class="spacer"></span>
-      ${open ? '<span class="tag clash" style="font-size:13px;padding:5px 10px">Needs your decision</span>' : `<span class="tag ok" style="font-size:13px;padding:5px 10px">Resolved · ${esc(res?.mode || "")}</span>`}</div>
+      <div class="muted small conflict-subtitle">${esc(subtitle)}</div></div><span class="spacer"></span>
+      ${open ? `<span class="status-pill ${initialPending ? "warn" : "ready"}" id="cf-status-pill" role="status">${initialPending ? `${initialPending} choice${initialPending === 1 ? "" : "s"} left` : "Ready to save"}</span>` : `<span class="status-pill ok">Resolved</span>`}</div>
 
-    <div class="copies" style="margin-bottom:16px">
-      <div class="copy-card pc"><div class="ic">${icons.pc}</div><div style="flex:1"><b>PC Copy</b> <span class="tag">📌 Permanent</span><div class="muted small">Untouched copy of the PC save · vault #${versions.pc_version}</div></div>
-        <button class="btn sm" data-vprev="${versions.pc_version}">${icons.eye} View</button><a class="btn sm ghost" href="/api/versions/${versions.pc_version}/download">${icons.dl}</a></div>
-      <div class="copy-card phone"><div class="ic">${icons.phone}</div><div style="flex:1"><b>Phone Copy</b> <span class="tag">📌 Permanent</span><div class="muted small">Untouched copy of the phone save · vault #${versions.phone_version}</div></div>
-        <button class="btn sm" data-vprev="${versions.phone_version}">${icons.eye} View</button><a class="btn sm ghost" href="/api/versions/${versions.phone_version}/download">${icons.dl}</a></div>
-    </div>
+    <details class="conflict-backup-drawer">
+      <summary>Backup copies &amp; details</summary>
+      <div class="conflict-backup-body">
+        <div class="copies" style="margin-bottom:12px">
+          <div class="copy-card pc"><div class="ic">${icons.pc}</div><div style="flex:1"><b>PC Copy (vault #${versions.pc_version})</b> <span class="tag">📌 Permanent</span><div class="muted small">Untouched copy of the PC save</div></div>
+            <button class="btn sm" data-vprev="${versions.pc_version}">${icons.eye} View</button><a class="btn sm ghost" href="/api/versions/${versions.pc_version}/download">${icons.dl}</a></div>
+          <div class="copy-card phone"><div class="ic">${icons.phone}</div><div style="flex:1"><b>Phone Copy (vault #${versions.phone_version})</b> <span class="tag">📌 Permanent</span><div class="muted small">Untouched copy of the phone save</div></div>
+            <button class="btn sm" data-vprev="${versions.phone_version}">${icons.eye} View</button><a class="btn sm ghost" href="/api/versions/${versions.phone_version}/download">${icons.dl}</a></div>
+        </div>
+        <div class="counts">
+          <div class="count-chip clash"><b>${counts.clash}</b><div>Overlapping clash${counts.clash === 1 ? "" : "es"}<div class="muted small">you decide each one</div></div></div>
+          <div class="count-chip"><b>${counts.pc_only}</b><div><span class="tag pc">PC only</span><div class="muted small">merged automatically</div></div></div>
+          <div class="count-chip"><b>${counts.phone_only}</b><div><span class="tag phone">Phone only</span><div class="muted small">merged automatically</div></div></div>
+          ${counts.same ? `<div class="count-chip"><b>${counts.same}</b><div>Identical<div class="muted small">same change on both</div></div></div>` : ""}
+        </div>
+        <div class="muted small" style="margin-top:8px">Saved on PC and on Phone from the same original · detected ${fmtIso(c.created_at)}</div>
+      </div>
+    </details>
 
-    <div class="counts">
-      <div class="count-chip clash"><b>${counts.clash}</b><div>Overlapping clash${counts.clash === 1 ? "" : "es"}<div class="muted small">you decide each one</div></div></div>
-      <div class="count-chip"><b>${counts.pc_only}</b><div><span class="tag pc">PC only</span><div class="muted small">merged automatically</div></div></div>
-      <div class="count-chip"><b>${counts.phone_only}</b><div><span class="tag phone">Phone only</span><div class="muted small">merged automatically</div></div></div>
-      ${counts.same ? `<div class="count-chip"><b>${counts.same}</b><div>Identical<div class="muted small">same change on both</div></div></div>` : ""}
-    </div>
+    ${clashes.length ? clashes.map((ch, i) => clashCard(ch, open, i)).join("") : `<div class="card empty small">No overlapping edits. Everything can be merged automatically.</div>`}
 
-    ${open ? `<div class="card card-pad" style="margin-top:16px"><label class="field" for="cf-intent">What did you mean to end up with? (guides the AI stitch)</label>
-      <input class="input" id="cf-intent" value="${esc(cf.intent)}" placeholder="e.g. Keep the confirmed Q1 timeline, but note the client wants mid-February."></div>` : ""}
+    ${auto.length ? `<details class="auto-merged">
+      <summary>${auto.length} other edit${auto.length === 1 ? "" : "s"} were merged automatically (view)</summary>
+      <div class="card auto-merged-body">${auto.map((ch) => `<div class="auto-change"><div><span class="tag ${ch.kind === "pc_only" ? "pc" : ch.kind === "phone_only" ? "phone" : "ok"}">${ch.kind === "pc_only" ? icons.pc + " PC only" : ch.kind === "phone_only" ? icons.phone + " Phone only" : "Identical"}</span><div class="mono muted" style="margin-top:6px">${esc(ch.locator)}</div></div>
+        <div style="white-space:pre-wrap;line-height:1.55">${wordDiff(ch.base.join("\n"), (ch.kind === "phone_only" ? ch.phone : ch.pc).join("\n"))}</div></div>`).join("")}</div>
+    </details>` : ""}
 
-    <div class="section-title"><h2>Overlapping clashes</h2><span class="tag clash">${clashes.length}</span><span class="muted small">PC and Phone both changed the same ${unit}. Pick one per clash.</span></div>
-    ${clashes.length ? clashes.map((ch) => clashCard(ch, open)).join("") : `<div class="card empty small">No overlapping edits. Everything can be merged automatically.</div>`}
-
-    <div class="section-title"><h2>Non-overlapping edits</h2><span class="tag ok">${auto.length}</span><span class="muted small">Only one side changed these, so both are kept automatically.</span></div>
-    <div class="card">${auto.length ? auto.map((ch) => `<div class="auto-change"><div><span class="tag ${ch.kind === "pc_only" ? "pc" : ch.kind === "phone_only" ? "phone" : "ok"}">${ch.kind === "pc_only" ? icons.pc + " PC only" : ch.kind === "phone_only" ? icons.phone + " Phone only" : "Identical"}</span><div class="mono muted" style="margin-top:6px">${esc(ch.locator)}</div></div>
-        <div style="white-space:pre-wrap;line-height:1.55">${wordDiff(ch.base.join("\n"), (ch.kind === "phone_only" ? ch.phone : ch.pc).join("\n"))}</div></div>`).join("") : '<div class="empty small">None</div>'}</div>
-
-    ${open ? `<div class="sticky-actions">${icons.shield}<span class="small muted" style="max-width:420px">Applying saves a pre-merge snapshot first. The PC and Phone copies stay in Version Recovery permanently.</span><span class="spacer"></span>
-      <span class="small clash-pending hidden" id="cf-pending" role="status"></span>
-      <button class="btn" id="cf-keep-pc">${icons.pc} Keep entire PC</button><button class="btn" id="cf-keep-phone">${icons.phone} Keep entire Phone</button>
-      <button class="btn" id="cf-preview" data-busy="Building…">${icons.eye} Preview result</button>
-      <button class="btn primary" id="cf-apply" data-busy="Stitching safely…">Apply stitch</button></div>`
-    : `<div class="card card-pad" style="margin-top:18px"><div class="row">${icons.shield}<div><b>Resolved.</b> Pre-merge snapshot #${res?.pre_merge_snapshot ?? "–"} was saved. PC Copy (#${versions.pc_version}) and Phone Copy (#${versions.phone_version}) remain available above and in <a href="#settings?tab=recovery">Version Recovery</a>.</div></div></div>`}
+    ${open ? `<div class="sticky-actions conflict-actions">
+      <span class="small muted conflict-safety">${icons.shield} Original PC and Phone files stay backed up in Version Recovery.</span>
+      <details class="cf-menu">
+        <summary class="icon-btn cf-menu-btn" aria-label="More options" title="More options">···</summary>
+        <div class="cf-menu-list" role="menu">
+          <button type="button" id="cf-keep-pc">${icons.pc} Use entire PC file</button>
+          <button type="button" id="cf-keep-phone">${icons.phone} Use entire Phone file</button>
+        </div>
+      </details>
+      <span class="spacer"></span>
+      <button class="btn ghost" id="cf-preview" data-busy="Building…">${icons.eye} Preview final document</button>
+      <button class="btn primary" id="cf-apply" data-busy="Saving safely…">${clashes.length ? `Pick ${clashes.length} version${clashes.length === 1 ? "" : "s"} above to continue` : "Apply &amp; Save"}</button></div>`
+    : `<div class="card card-pad" style="margin-top:18px"><div class="row">${icons.shield}<div><b>Resolved.</b> Pre-merge snapshot #${res?.pre_merge_snapshot ?? "–"} was saved. PC Copy (#${versions.pc_version}) and Phone Copy (#${versions.phone_version}) remain available in Backup copies &amp; details above and in <a href="#settings?tab=recovery">Version Recovery</a>.</div></div></div>`}
   </div>`;
   bindVersionActions(main, () => routes.conflict(cf.id));
+  $$(".conflict-choice").forEach((card) => bindClashCard(card));
   if (!open) return;
-  $("#cf-intent").oninput = (e) => { cf.intent = e.target.value; };
-  $$(".seg button[data-choice]").forEach((b) => b.onclick = () => chooseClash(b.dataset.ch, b.dataset.choice));
-  $$("textarea[data-ch]").forEach((ta) => ta.oninput = () => { cf.choices[ta.dataset.ch].text = ta.value; updateApply(); });
-  $$("[data-regen]").forEach((b) => b.onclick = () => runAiStitch(b.dataset.regen, b));
   updateApply();
   $("#cf-preview").onclick = (e) => busy(e.currentTarget, previewMerged);
   $("#cf-apply").onclick = (e) => busy(e.currentTarget, () => resolveConflict("stitch"));
-  $("#cf-keep-pc").onclick = () => resolveConflict("keep_pc");
-  $("#cf-keep-phone").onclick = () => resolveConflict("keep_phone");
+  const closeMenu = () => { const m = $(".cf-menu"); if (m) m.removeAttribute("open"); };
+  $("#cf-keep-pc").onclick = () => { closeMenu(); resolveConflict("keep_pc"); };
+  $("#cf-keep-phone").onclick = () => { closeMenu(); resolveConflict("keep_phone"); };
 }
 
-function clashCard(ch, open) {
+function clashCard(ch, open, idx = 0) {
   const sel = cf.choices[ch.id] || {};
   const base = ch.base.join("\n"), pc = ch.pc.join("\n"), ph = ch.phone.join("\n");
-  const opt = (k, label, ic = "") => `<button class="${k} ${sel.choice === k ? "on" : ""}" data-ch="${ch.id}" data-choice="${k}">${ic}${label}</button>`;
-  return `<div class="change clash" id="clash-${ch.id}"><header><span class="tag clash">Clash</span><span class="mono">${esc(ch.locator)}</span><span class="spacer"></span>
-      ${open ? `<div class="seg" role="group">${opt("pc", "Keep PC", icons.pc)}${opt("phone", "Keep Phone", icons.phone)}${opt("ai", "Use AI Stitch", icons.spark)}${opt("manual", "Manual Edit", "✎ ")}</div>` : ""}</header>
-    <div class="three"><div><div class="lbl">Original</div>${esc(base) || '<span class="muted">(empty)</span>'}</div>
-      <div class="pcside ${sel.choice === "pc" ? "chosen" : ""}"><div class="lbl" style="color:var(--pc)">${icons.pc} PC version</div>${wordDiff(base, pc)}</div>
-      <div class="phside ${sel.choice === "phone" ? "chosen" : ""}"><div class="lbl" style="color:var(--phone)">${icons.phone} Phone version</div>${wordDiff(base, ph)}</div></div>
-    ${sel.choice === "ai" || sel.choice === "manual" ? `<div class="resolve-area">
-      <div class="row" style="margin-bottom:8px"><b class="small">${sel.choice === "ai" ? `${icons.spark} AI-stitched result (editable)` : "✎ Your manual version"}</b><span class="spacer"></span>
-        ${sel.choice === "ai" ? `<button class="btn sm" data-regen="${ch.id}" data-busy="Stitching…">${icons.spark} ${sel.text != null ? "Regenerate" : "Generate"}</button>` : ""}</div>
-      ${sel.loading ? `<div class="muted small">${spinner} Local AI is combining both edits…</div>` : `<textarea class="textarea" data-ch="${ch.id}">${esc(sel.text ?? "")}</textarea>`}
+  const showOriginal = !!cf.showOriginal[ch.id];
+  const diffOrEmpty = (text) => text ? wordDiff(base, text) : '<span class="muted">(empty)</span>';
+  const choiceCard = (kind, label, ic, text) => {
+    const selected = sel.choice === kind;
+    const inner = `<span class="choice-head">${ic} ${label}${selected ? '<span class="selected-badge">✓ Selected</span>' : ""}</span><span class="choice-body">${diffOrEmpty(text)}</span>`;
+    return open
+      ? `<button type="button" class="choice-card ${kind}side ${selected ? "selected" : ""}" data-choice-card="${kind}" data-ch="${ch.id}" data-choice="${kind}" aria-pressed="${selected}" aria-label="${label}">${inner}</button>`
+      : `<div class="choice-card ${kind}side ${selected ? "selected" : ""}">${inner}</div>`;
+  };
+  const mergeStatus = sel.choice === "ai" ? "AI combined selected" : sel.choice === "manual" ? "Your wording selected" : "";
+  return `<div class="change clash conflict-choice" id="clash-${ch.id}"><header><span class="tag clash">Section ${idx + 1}</span><span class="mono muted">${esc(ch.locator)}</span><span class="spacer"></span>
+      ${mergeStatus ? `<span class="status-pill warn">${mergeStatus}</span>` : ""}</header>
+    <div class="choice-grid">
+      ${choiceCard("pc", "PC Version", icons.pc, pc)}
+      ${choiceCard("phone", "Phone Version", icons.phone, ph)}
+    </div>
+    ${open ? `<div class="merge-links">
+      <button type="button" class="quiet-link ${sel.choice === "ai" ? "on" : ""}" data-merge-choice="ai" data-ch="${ch.id}" aria-pressed="${sel.choice === "ai"}">${icons.spark} Combine both with AI</button>
+      <button type="button" class="quiet-link ${sel.choice === "manual" ? "on" : ""}" data-merge-choice="manual" data-ch="${ch.id}" aria-pressed="${sel.choice === "manual"}">✎ Write my own wording</button>
+    </div>` : ""}
+    <div class="compare-row"><button type="button" class="quiet-link" data-compare-original="${ch.id}" aria-expanded="${showOriginal}">Compare with original</button></div>
+    <div class="original-compare ${showOriginal ? "" : "hidden"}" id="original-${ch.id}"><div class="lbl">Original</div>${esc(base) || '<span class="muted">(empty)</span>'}</div>
+    ${sel.choice === "ai" ? `<div class="resolve-area">
+      <label class="field" for="cf-ai-intent-${ch.id}">Instruction for the AI (optional)</label>
+      <input class="input" id="cf-ai-intent-${ch.id}" data-intent-for="${ch.id}" value="${esc(sel.intent ?? cf.intent ?? "")}" placeholder="e.g. Keep both changes, but mention the mid-February kickoff.">
+      <div class="row" style="margin:10px 0 8px"><b class="small">${icons.spark} AI combined wording</b><span class="spacer"></span>
+        <button class="btn sm" data-regen="${ch.id}" data-busy="Combining…">${icons.spark} ${sel.text != null ? "Combine again" : "Combine both with AI"}</button></div>
+      ${sel.loading ? `<div class="muted small">${spinner} Local AI is combining both edits…</div>` : sel.text != null ? `<textarea class="textarea" data-ch="${ch.id}" aria-label="AI combined wording">${esc(sel.text)}</textarea>` : `<p class="muted small" style="margin:0">No AI wording yet — add an optional instruction if you like, then choose Combine both with AI.</p>`}
       ${sel.explanation ? `<div class="muted small" style="margin-top:6px"><i>${esc(sel.explanation)}</i></div>` : ""}
-      ${sel.text != null && !sel.loading ? `<div class="small" style="margin-top:8px;line-height:1.55;white-space:pre-wrap"><span class="muted">Change vs. original: </span>${wordDiff(base, sel.text)}</div>` : ""}</div>` : ""}</div>`;
+      ${sel.text != null && !sel.loading ? `<div class="small" style="margin-top:8px;line-height:1.55;white-space:pre-wrap"><span class="muted">Change vs. original: </span>${wordDiff(base, sel.text)}</div>` : ""}</div>` : ""}
+    ${sel.choice === "manual" ? `<div class="resolve-area">
+      <div class="row" style="margin-bottom:8px"><b class="small">✎ Write my own wording</b></div>
+      <textarea class="textarea" data-ch="${ch.id}" aria-label="Your wording">${esc(sel.text ?? "")}</textarea></div>` : ""}</div>`;
+}
+
+function bindClashCard(card) {
+  $$("[data-choice-card]", card).forEach((b) => b.onclick = () => chooseClash(b.dataset.ch, b.dataset.choice));
+  $$("[data-merge-choice]", card).forEach((b) => b.onclick = () => chooseClash(b.dataset.ch, b.dataset.mergeChoice));
+  $$("[data-compare-original]", card).forEach((b) => b.onclick = () => {
+    const id = b.dataset.compareOriginal;
+    cf.showOriginal[id] = !cf.showOriginal[id];
+    const panel = $(`#original-${CSS.escape(id)}`, card);
+    if (panel) panel.classList.toggle("hidden", !cf.showOriginal[id]);
+    b.setAttribute("aria-expanded", String(!!cf.showOriginal[id]));
+    b.textContent = cf.showOriginal[id] ? "Hide original" : "Compare with original";
+  });
+  $$("textarea[data-ch]", card).forEach((ta) => ta.oninput = () => {
+    const sel = cf.choices[ta.dataset.ch];
+    if (!sel) return;
+    sel.text = ta.value;
+    if (sel.choice === "ai") sel.aiText = ta.value;
+    updateApply();
+  });
+  $$("[data-intent-for]", card).forEach((inp) => inp.oninput = () => {
+    const sel = cf.choices[inp.dataset.intentFor];
+    if (sel) sel.intent = inp.value;
+    cf.intent = inp.value;
+  });
+  $$("[data-regen]", card).forEach((b) => b.onclick = () => runAiStitch(b.dataset.regen));
 }
 
 function chooseClash(id, choice) {
   const ch = cf.data.changes.find((x) => x.id === id);
   const prev = cf.choices[id] || {};
-  cf.choices[id] = { choice, text: choice === "manual" ? (prev.choice === "ai" && prev.text != null ? prev.text : ch.pc.join("\n")) : choice === "ai" ? prev.aiText ?? null : undefined, aiText: prev.aiText, explanation: choice === "ai" ? prev.explanation : null };
+  const manualText = prev.choice === "manual" && prev.text != null ? prev.text
+    : prev.choice === "ai" && prev.text != null ? prev.text
+    : prev.aiText ?? ch.pc.join("\n");
+  cf.choices[id] = {
+    choice,
+    text: choice === "manual" ? manualText : choice === "ai" ? (prev.aiText ?? (prev.choice === "ai" ? prev.text ?? null : null)) : undefined,
+    aiText: prev.aiText,
+    intent: prev.intent ?? cf.intent ?? "",
+    explanation: choice === "ai" ? prev.explanation : null,
+    loading: false,
+  };
   redrawClash(id);
-  if (choice === "ai" && cf.choices[id].text == null) runAiStitch(id);
 }
 
 function redrawClash(id) {
   const ch = cf.data.changes.find((x) => x.id === id);
   const el = $(`#clash-${id}`);
-  el.outerHTML = clashCard(ch, true);
+  if (!ch || !el) return;
+  const idx = cf.data.changes.filter((x) => x.kind === "clash").findIndex((x) => x.id === id);
+  el.outerHTML = clashCard(ch, true, Math.max(0, idx));
   const fresh = $(`#clash-${id}`);
-  $$(".seg button[data-choice]", fresh).forEach((b) => b.onclick = () => chooseClash(b.dataset.ch, b.dataset.choice));
-  $$("textarea[data-ch]", fresh).forEach((ta) => ta.oninput = () => { cf.choices[ta.dataset.ch].text = ta.value; if (cf.choices[id].choice === "ai") cf.choices[id].aiText = ta.value; updateApply(); });
-  $$("[data-regen]", fresh).forEach((b) => b.onclick = () => runAiStitch(b.dataset.regen));
+  if (fresh) bindClashCard(fresh);
   updateApply();
 }
 
 async function runAiStitch(id) {
-  const sel = cf.choices[id]; sel.loading = true; redrawClash(id);
+  const sel = cf.choices[id];
+  if (!sel) return;
+  sel.loading = true; redrawClash(id);
   try {
-    const r = await api(`/api/conflicts/${cf.id}/ai_stitch`, { method: "POST", body: { change_id: id, intent: cf.intent } });
+    const r = await api(`/api/conflicts/${cf.id}/ai_stitch`, { method: "POST", body: { change_id: id, intent: sel.intent ?? cf.intent ?? "" } });
     Object.assign(sel, { text: r.merged_text, aiText: r.merged_text, explanation: r.explanation });
   } catch (e) {
-    toast(e.status === 503 ? `<b>Local AI unavailable.</b> ${esc(e.message)}<br>Choose Keep PC, Keep Phone or Manual Edit instead.` : esc(e.message), "warn", 8000);
+    toast(e.status === 503 ? `<b>Local AI unavailable.</b> ${esc(e.message)}<br>Choose PC Version, Phone Version or Write my own wording instead.` : esc(e.message), "warn", 8000);
     if (sel.text == null) { sel.choice = "manual"; sel.text = cf.data.changes.find((x) => x.id === id).pc.join("\n"); }
   }
   sel.loading = false; redrawClash(id);
@@ -1771,17 +2787,18 @@ function updateApply() {
   const btn = $("#cf-apply"); if (!btn) return;
   const p = pendingClashes().length;
   const preview = $("#cf-preview");
-  const note = $("#cf-pending");
   btn.disabled = p > 0;
-  btn.title = p ? `${p} clash(es) still need a decision` : "";
-  btn.innerHTML = p ? `Decide ${p} clash${p === 1 ? "" : "es"} to apply` : "Apply stitch";
+  btn.title = p ? `Pick ${p} version${p === 1 ? "" : "s"} above to continue` : "";
+  btn.innerHTML = p ? `Pick ${p} version${p === 1 ? "" : "s"} above to continue` : "Apply &amp; Save";
   if (preview) {
     preview.disabled = p > 0;
-    preview.title = p ? `${p} clash(es) still need a decision` : "";
+    preview.title = p ? `${p} choice${p === 1 ? " left" : "s left"} before preview` : "";
   }
-  if (note) {
-    note.textContent = p ? `${p} clash${p === 1 ? " still needs" : "es still need"} a choice before preview or apply.` : "";
-    note.classList.toggle("hidden", !p);
+  const pill = $("#cf-status-pill");
+  if (pill) {
+    pill.textContent = p ? `${p} choice${p === 1 ? "" : "s"} left` : "Ready to save";
+    pill.classList.toggle("warn", p > 0);
+    pill.classList.toggle("ready", p === 0);
   }
 }
 const payloadChoices = () => Object.fromEntries(Object.entries(cf.choices).filter(([, v]) => v.choice).map(([k, v]) => [k, { choice: v.choice, text: v.text ?? null }]));
@@ -1789,16 +2806,81 @@ const payloadChoices = () => Object.fromEntries(Object.entries(cf.choices).filte
 async function previewMerged() {
   try {
     const r = await api(`/api/conflicts/${cf.id}/preview`, { method: "POST", body: { choices: payloadChoices() } });
-    let html;
-    if (r.kind === "docx") html = `<div class="docx-page">${r.paragraphs.map((t, i) => `<div class="para"><span class="loc">p:${i}</span>${esc(t)}</div>`).join("")}</div>`;
-    else html = `<table class="data"><thead><tr><th>Cell</th><th>Original</th><th>Stitched result</th></tr></thead><tbody>${r.cells.map((c) => `<tr><td class="mono">${esc(c.locator)}</td><td><del>${esc(c.before)}</del></td><td><ins>${esc(c.after)}</ins></td></tr>`).join("")}</tbody></table>`;
-    modal("Preview of stitched result", `<div class="safety-note" style="margin-bottom:14px">${icons.shield}<div>Nothing has been written yet. This is what the working file will contain.</div></div>${html}`, { wide: true });
+    const isDocx = r.kind === "docx";
+    const sourceLabel = { pc: "From PC", phone: "From Phone", ai_combined: "AI combined", manual: "Manual edit" };
+    const normEntry = (e, i) => {
+      const finalText = String(e.final_text ?? e.after ?? e.text ?? "");
+      const originalText = String(e.original_text ?? e.before ?? finalText);
+      return {
+        index: e.index ?? i, locator: e.locator || "",
+        original_text: originalText, final_text: finalText,
+        changed: e.changed ?? originalText !== finalText,
+        source: e.source || "unchanged",
+      };
+    };
+    const structured = isDocx
+      ? (r.preview_paragraphs || (r.paragraphs || []).map((t, i) => (
+          typeof t === "string" ? { index: i, original_text: t, final_text: t, changed: false, source: "unchanged" } : t
+        ))).map(normEntry)
+      : (r.preview_cells || r.preview_paragraphs || (r.cells || []).map((c) => ({
+          index: 0, locator: c.locator, original_text: c.before, final_text: c.after,
+          changed: c.before !== c.after, source: "unchanged",
+        }))).map(normEntry);
+    const changedCount = typeof r.changed_count === "number"
+      ? r.changed_count : structured.filter((e) => e.changed).length;
+    const renderPreview = (mode) => {
+      const clean = mode === "clean";
+      if (isDocx) {
+        return `<div class="docx-page preview-doc ${clean ? "clean" : "highlight"}">${structured.map((p) => {
+          const loc = `<span class="loc">p:${p.index}</span>`;
+          if (clean || !p.changed) {
+            return `<div class="para preview-para ${clean ? "" : "unchanged"}">${loc}${esc(p.final_text)}</div>`;
+          }
+          const tag = sourceLabel[p.source] ? `<span class="tag preview-source">${sourceLabel[p.source]}</span>` : "";
+          return `<div class="para preview-para changed"><div class="preview-para-head"><span class="preview-loc">p:${p.index}</span>${tag}</div><div class="preview-diff">${wordDiff(p.original_text, p.final_text)}</div></div>`;
+        }).join("")}</div>`;
+      }
+      if (clean) {
+        return `<table class="data preview-cells clean"><thead><tr><th>Cell</th><th>Final value</th></tr></thead><tbody>${structured.map((c) => `<tr><td class="mono">${esc(c.locator)}</td><td>${esc(c.final_text)}</td></tr>`).join("")}</tbody></table>`;
+      }
+      return `<table class="data preview-cells highlight"><thead><tr><th>Cell</th><th>Change</th><th>Source</th></tr></thead><tbody>${structured.map((c) => {
+        if (!c.changed) return `<tr class="preview-cell unchanged"><td class="mono">${esc(c.locator)}</td><td>${esc(c.final_text)}</td><td class="muted">—</td></tr>`;
+        const tag = sourceLabel[c.source];
+        return `<tr class="preview-cell changed"><td class="mono">${esc(c.locator)}</td><td class="preview-diff">${wordDiff(c.original_text, c.final_text)}</td><td>${tag ? `<span class="tag preview-source">${tag}</span>` : "—"}</td></tr>`;
+      }).join("")}</tbody></table>`;
+    };
+    const bodyHtml = `<div class="preview-toolbar">
+        <div class="safety-note">${icons.shield}<div>Nothing has been written yet. This is what the working file will contain.</div></div>
+        <div class="row wrap preview-toolbar-row">
+          <span class="status-pill ${changedCount ? "warn" : "neutral"}" id="cf-preview-count">${changedCount} change${changedCount === 1 ? "" : "s"} highlighted</span>
+          <div class="segmented" role="group" aria-label="Preview mode">
+            <button type="button" class="seg-btn active" data-preview-mode="highlight" aria-pressed="true">Highlight changes</button>
+            <button type="button" class="seg-btn" data-preview-mode="clean" aria-pressed="false">Clean view</button>
+          </div>
+        </div>
+      </div>
+      <div id="cf-preview-body">${renderPreview("highlight")}</div>`;
+    const m = modal("Preview final document", bodyHtml, {
+      wide: true,
+      footer: `<button class="btn" data-close>Close</button><button class="btn primary" id="cf-preview-apply">Apply &amp; Save</button>`,
+    });
+    $$("[data-preview-mode]", m.el).forEach((b) => b.onclick = () => {
+      $$("[data-preview-mode]", m.el).forEach((other) => {
+        const on = other === b;
+        other.classList.toggle("active", on);
+        other.setAttribute("aria-pressed", String(on));
+      });
+      const target = $("#cf-preview-body", m.el);
+      if (target) target.innerHTML = renderPreview(b.dataset.previewMode);
+    });
+    const applyBtn = $("#cf-preview-apply", m.el);
+    if (applyBtn) applyBtn.onclick = () => { m.close(); resolveConflict("stitch"); };
   } catch (e) { toast(esc(e.message), "warn"); }
 }
 
 async function resolveConflict(mode) {
-  const msg = mode === "stitch" ? "Write the stitched version to the working file?" : `Replace the working file with the entire ${mode === "keep_pc" ? "PC" : "Phone"} copy?`;
-  if (!(await confirmBox("Apply resolution", `${msg}<br><br>A pre-merge snapshot is saved first, and both the PC Copy and Phone Copy stay in Version Recovery permanently.`, "Apply"))) return;
+  const msg = mode === "stitch" ? "Save the wording you picked to the working file?" : `Replace the working file with the entire ${mode === "keep_pc" ? "PC" : "Phone"} file?`;
+  if (!(await confirmBox("Apply & Save", `${msg}<br><br>A pre-merge snapshot is saved first, and both the PC Copy and Phone Copy stay in Version Recovery permanently.`, "Apply & Save"))) return;
   try {
     await api(`/api/conflicts/${cf.id}/resolve`, { method: "POST", body: { mode, choices: payloadChoices() } });
     toast("<b>Conflict resolved.</b> Both original copies are still in Version Recovery.", "ok", 6000);
@@ -1834,7 +2916,13 @@ function providerGlyph(id) {
 routes.settings = async (_, params) => {
   const requested = params.get("tab") || "workspace";
   const tab = SETTINGS_TABS.some(([id]) => id === requested) ? requested : "workspace";
-  const { settings: s, models } = await api("/api/settings");
+  const settingsData = await api("/api/settings");
+  const { settings: s, models } = settingsData;
+  const aiOptions = {
+    num_ctx_options: settingsData.num_ctx_options,
+    keep_alive_options: settingsData.keep_alive_options,
+    temperature_options: settingsData.temperature_options,
+  };
   state.settings = s;
   main.innerHTML = `<div class="view settings-view">
     <div class="view-head"><div><h1>Settings</h1><p>Your workspace, Local AI, sync decisions and activity history — all in one place.</p></div></div>
@@ -1845,7 +2933,7 @@ routes.settings = async (_, params) => {
   $$(".settings-tab").forEach((b) => b.onclick = () => go(`settings?tab=${b.dataset.tab}`));
   const panel = $("#settings-panel");
   if (tab === "workspace") await renderWorkspacePanel(panel, s);
-  else if (tab === "local-ai") await renderLocalAiPanel(panel, s, models);
+  else if (tab === "local-ai") await renderLocalAiPanel(panel, s, models, aiOptions);
   else if (tab === "conflicts") await renderConflictsPanel(panel);
   else if (tab === "recovery") await renderRecoveryPanel(panel, params.get("kind") || "");
   else await renderActivityPanel(panel);
@@ -1865,6 +2953,7 @@ async function switchWorkspace(provider, path) {
 async function renderWorkspacePanel(box, s) {
   const d = await api("/api/storage/detect");
   const current = d.current || {};
+  const theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
   box.innerHTML = `<div class="settings-grid">
     <div class="card settings-card">
       <h2>Workspace & Drive</h2>
@@ -1886,23 +2975,41 @@ async function renderWorkspacePanel(box, s) {
     </div>
     <div class="card settings-card">
       <h2>Appearance</h2>
-      <p class="muted small">Matte charcoal is the Elevate MC default. Light theme is available for bright offices.</p>
-      <div class="switch-row"><label class="switch"><input type="checkbox" id="set-light" ${s.theme === "light" ? "checked" : ""}><span></span></label>
-        <div><b>Elevate Light</b><div class="muted small">Charcoal theme is recommended.</div></div></div>
-      <div style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
+      <p class="muted small">Light is the default. Choose Dark for lower-light rooms. Your choice is remembered on this device.</p>
+      <div class="theme-choice" role="group" aria-label="Appearance theme">
+        <button type="button" class="theme-option ${theme === "light" ? "active" : ""}" data-theme-choice="light" aria-pressed="${theme === "light"}">
+          <span class="theme-swatch light" aria-hidden="true"></span>
+          <span><b>Light</b><small>Canvas and white surfaces</small></span>
+        </button>
+        <button type="button" class="theme-option ${theme === "dark" ? "active" : ""}" data-theme-choice="dark" aria-pressed="${theme === "dark"}">
+          <span class="theme-swatch dark" aria-hidden="true"></span>
+          <span><b>Dark</b><small>Charcoal workspace</small></span>
+        </button>
+      </div>
+      <div class="settings-divider">
         <h3>Current workspace</h3>
         <div class="muted small" style="word-break:break-all">${esc(current.path || "")}</div>
-        <div class="row" style="margin-top:12px"><button class="btn" id="workspace-open-settings-files">${icons.doc} Open Files</button>
+        <div class="row wrap" style="margin-top:12px"><button class="btn" id="workspace-open-settings-files">${icons.doc} Open Documents</button>
         <button class="btn" id="workspace-reindex">${icons.restore} Re-index</button></div>
       </div>
     </div>
   </div>`;
-  $("#set-light").onchange = async (e) => {
-    const theme = e.target.checked ? "light" : "charcoal";
-    applyTheme(theme);
-    try { await api("/api/settings", { method: "POST", body: { theme } }); state.settings.theme = theme; toast("Appearance saved", "ok"); }
-    catch (err) { toast(esc(err.message), "bad"); }
-  };
+  $$("[data-theme-choice]", main).forEach((button) => button.onclick = async () => {
+    const choice = button.dataset.themeChoice === "light" ? "light" : "dark";
+    applyTheme(choice, { persist: true });
+    $$("[data-theme-choice]", main).forEach((item) => {
+      const active = item.dataset.themeChoice === choice;
+      item.classList.toggle("active", active);
+      item.setAttribute("aria-pressed", String(active));
+    });
+    try {
+      const theme = choice === "light" ? "light" : "charcoal";
+      await api("/api/settings", { method: "POST", body: { theme } });
+      state.settings.theme = theme;
+      s.theme = theme;
+      toast(`Appearance set to ${choice === "light" ? "Light" : "Dark"}`, "ok");
+    } catch (err) { toast(esc(err.message), "bad"); }
+  });
   $$("[data-use-demo]").forEach((b) => b.onclick = () => switchWorkspace("demo", ""));
   $$("[data-use-provider]").forEach((b) => b.onclick = () => switchWorkspace(b.dataset.useProvider, b.dataset.path));
   $$("[data-browse]").forEach((b) => b.onclick = async () => {
@@ -1917,12 +3024,30 @@ async function renderWorkspacePanel(box, s) {
   });
 }
 
-async function renderLocalAiPanel(box, s, models) {
+async function renderLocalAiPanel(box, s, models, aiOptions = {}) {
   await refreshHealth();
   const h = state.health?.ai || {};
   const pull = state.pull || { state: "idle" };
   const install = state.install || { state: "idle" };
   const installBusy = ["downloading", "extracting", "starting"].includes(install.state);
+  const numCtxOptions = (aiOptions.num_ctx_options && aiOptions.num_ctx_options.length ? aiOptions.num_ctx_options : [
+    { value: 4096, label: "4096 — Fast default" },
+    { value: 8192, label: "8192 — Long documents" },
+  ]);
+  const keepAliveOptions = (aiOptions.keep_alive_options && aiOptions.keep_alive_options.length ? aiOptions.keep_alive_options : [
+    { value: "5m", label: "5 minutes" },
+    { value: "15m", label: "15 minutes" },
+    { value: "30m", label: "30 minutes (Recommended)" },
+    { value: "1h", label: "1 hour" },
+    { value: "-1", label: "Always while app is open" },
+  ]);
+  const temperatureOptions = Array.from({ length: 11 }, (_, i) => {
+    const v = i / 10;
+    const label = i === 0 ? "0.0 — Strictly factual" : i === 2 ? "0.2 — Recommended" : v.toFixed(1);
+    return { value: v.toFixed(1), label };
+  });
+  const rawTemp = Number(s.temperature ?? 0.2);
+  const savedTemp = Number.isFinite(rawTemp) ? Math.round(Math.max(0, Math.min(1, rawTemp)) * 10) / 10 : 0.2;
   const statusMessage = h.online
     ? (h.message || "Local AI is running.")
     : h.engine_installed
@@ -1937,9 +3062,10 @@ async function renderLocalAiPanel(box, s, models) {
           <div class="muted small">${esc(statusMessage)}</div></div>
       </div>
       <div class="row wrap" style="margin-top:12px">
+        ${h.online ? `<button class="btn ghost" id="ai-check">${icons.restore} Check Again</button>` : `
         <button class="btn primary" id="ai-start">${icons.spark} Start Local AI</button>
         ${h.engine_installed ? "" : `<button class="btn" id="ai-install">${icons.dl} Install Local AI Engine</button>`}
-        <button class="btn" id="ai-check">${icons.restore} Check Again</button>
+        <button class="btn ghost" id="ai-check">${icons.restore} Check Again</button>`}
       </div>
       <div id="ai-install-progress" class="${installBusy ? "" : "hidden"}" style="margin-top:12px">
         <div class="progress"><i id="ai-install-bar" style="width:${install.percent || 0}%"></i></div>
@@ -1948,18 +3074,22 @@ async function renderLocalAiPanel(box, s, models) {
       <p class="muted small" style="margin:12px 0 0">Local AI runs only on this PC. The private engine and models are downloaded only when you choose Install or Download.</p>
     </div>
     <div class="card settings-card">
-      <h2>Memory & performance</h2>
-      <div class="grid cols-2">
-        <div><label class="field" for="set-ctx">Context window</label><select class="select" id="set-ctx">${[2048, 3072, 4096].map((n) => `<option ${n === s.num_ctx ? "selected" : ""}>${n}</option>`).join("")}</select><div class="muted small" style="margin-top:4px">3072 is recommended for 8 GB laptops.</div></div>
-        <div><label class="field" for="set-keep">Free memory after idle</label><select class="select" id="set-keep">${["30s", "1m", "2m", "5m"].map((n) => `<option ${n === s.keep_alive ? "selected" : ""}>${n}</option>`).join("")}</select></div>
-        <div><label class="field" for="set-temp">Creativity</label><input class="input" id="set-temp" type="number" step="0.1" min="0" max="1" value="${s.temperature}"></div>
-      </div>
-      <div class="settings-actions"><button class="btn primary" id="ai-save">Save AI settings</button></div>
+      <h2>Memory &amp; performance</h2>
+      <p class="muted small">The defaults are tuned for 8 GB laptops. Pick your model below — everything here is optional.</p>
+      <details class="advanced-settings">
+        <summary>Advanced performance settings</summary>
+        <div class="advanced-body">
+          <div><label class="field" for="set-ctx">Context window</label><select class="select" id="set-ctx" aria-label="Context window">${numCtxOptions.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(s.num_ctx || 4096) ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select><div class="muted small" style="margin-top:4px">4096 keeps answers fast. Choose 8192 for long documents; a single large document can still use 8192 automatically.</div></div>
+          <div><label class="field" for="set-keep">Keep model warm for</label><select class="select" id="set-keep" aria-label="Keep model warm for">${keepAliveOptions.map((o) => `<option value="${esc(o.value)}" ${String(o.value) === String(s.keep_alive || "30m") ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select><div class="muted small" style="margin-top:4px">How long the model stays ready in memory between questions.</div></div>
+          <div><label class="field" for="set-temp">Creativity</label><select class="select" id="set-temp" aria-label="Creativity">${temperatureOptions.map((o) => `<option value="${o.value}" ${Number(o.value) === savedTemp ? "selected" : ""}>${esc(o.label)}</option>`).join("")}</select><div class="muted small" style="margin-top:4px">0.0 = strictly factual, 0.2 = recommended. Higher values are more creative.</div></div>
+          <p class="muted small">Changes save automatically.</p>
+        </div>
+      </details>
     </div>
   </div>
   <div class="card settings-card" style="margin-top:16px">
     <h2>Models</h2>
-    <p class="muted small">Choose a model, then download it once. Download progress appears below.</p>
+    <p class="muted small">Choose a model here, then download it once. Gemma 3 1B (Fast — recommended for 8 GB laptops) or Gemma 3 4B (Balanced). Changes save automatically; download progress appears below.</p>
     <div style="margin-top:12px">
       ${models.map((m) => {
         const inst = (h.models || []).some((x) => x === m.id || x === `${m.id}:latest`);
@@ -1977,39 +3107,60 @@ async function renderLocalAiPanel(box, s, models) {
       }).join("")}
     </div>
   </div>`;
+  const saveAiSettings = async () => {
+    const speedFor = { "gemma3:1b": "fast", "gemma3:4b": "balanced" };
+    const modelForSpeed = { fast: "gemma3:1b", balanced: "gemma3:4b" };
+    const checkedModel = $('input[name="model"]:checked')?.value || "";
+    const aiSpeed = speedFor[checkedModel] || s.ai_speed || s.speed || "fast";
+    const model = checkedModel || modelForSpeed[aiSpeed] || s.model || "gemma3:1b";
+    const body = {
+      model,
+      ai_speed: aiSpeed, speed: aiSpeed,
+      num_ctx: Number($("#set-ctx")?.value) || 4096,
+      keep_alive: $("#set-keep")?.value || "30m",
+      temperature: Number($("#set-temp")?.value ?? 0.2),
+    };
+    try {
+      const saved = await api("/api/settings", { method: "POST", body });
+      if (saved.settings) Object.assign(s, saved.settings);
+      state.settings = s;
+      toast("Saved", "ok");
+      await refreshHealth();
+    } catch (err) { toast(esc(err.message), "bad"); }
+  };
   $$('input[name="model"]').forEach((r) => r.onchange = () => {
     $$("[data-model-card]").forEach((c) => c.classList.toggle("active", c.querySelector("input").checked));
+    saveAiSettings();
   });
-  $("#ai-start").onclick = (e) => busy(e.currentTarget, async () => {
+  ["#set-ctx", "#set-keep", "#set-temp"].forEach((sel) => {
+    const el = $(sel);
+    if (el) el.onchange = () => saveAiSettings();
+  });
+  const startBtn = $("#ai-start");
+  if (startBtn) startBtn.onclick = (e) => busy(e.currentTarget, async () => {
     try {
       const r = await api("/api/ai/start", { method: "POST" });
       toast(esc(r.message || "Local AI checked."), r.ok ? "ok" : "warn", 7000);
     } catch (err) { toast(esc(err.message), "warn", 7000); }
-    await renderLocalAiPanel(box, s, models);
+    await renderLocalAiPanel(box, s, models, aiOptions);
   });
-  $("#ai-check").onclick = async () => { await renderLocalAiPanel(box, s, models); toast("Local AI status refreshed", "ok"); };
+  const checkBtn = $("#ai-check");
+  if (checkBtn) checkBtn.onclick = async () => { await renderLocalAiPanel(box, s, models, aiOptions); toast("Local AI status refreshed", "ok"); };
   const installBtn = $("#ai-install");
   if (installBtn) installBtn.onclick = async () => {
-    try { state.install = await api("/api/ai/install", { method: "POST" }); pollInstall(box, s, models); }
+    try { state.install = await api("/api/ai/install", { method: "POST" }); pollInstall(box, s, models, aiOptions); }
     catch (err) { toast(esc(err.message), "bad"); }
   };
   $$("[data-pull]").forEach((b) => b.onclick = async () => {
     const model = b.dataset.pull;
-    try { state.pull = await api("/api/ai/pull", { method: "POST", body: { model } }); pollPull(box, s, models); }
+    try { state.pull = await api("/api/ai/pull", { method: "POST", body: { model } }); pollPull(box, s, models, aiOptions); }
     catch (err) { toast(esc(err.message), "bad"); }
   });
-  $("#ai-save").onclick = async () => {
-    const body = { model: $('input[name="model"]:checked').value, num_ctx: Number($("#set-ctx").value),
-      keep_alive: $("#set-keep").value, temperature: Number($("#set-temp").value) };
-    await api("/api/settings", { method: "POST", body });
-    toast("AI settings saved", "ok");
-    await refreshHealth();
-  };
-  if (["connecting", "downloading"].includes(pull.state)) pollPull(box, s, models);
-  if (installBusy) pollInstall(box, s, models);
+  if (["connecting", "downloading"].includes(pull.state)) pollPull(box, s, models, aiOptions);
+  if (installBusy) pollInstall(box, s, models, aiOptions);
 }
 
-function pollPull(box, s, models) {
+function pollPull(box, s, models, aiOptions) {
   clearTimeout(pollPull._timer);
   pollPull._timer = setTimeout(async () => {
     try {
@@ -2017,7 +3168,7 @@ function pollPull(box, s, models) {
       const p = state.pull;
       if (p.state === "ready") {
         toast(`${esc(p.model)} is ready to use.`, "ok", 6000);
-        await renderLocalAiPanel(box, s, models);
+        await renderLocalAiPanel(box, s, models, aiOptions);
         return;
       }
       if (p.state === "error") { toast(esc(p.message || "The model download could not finish."), "bad", 7000); return; }
@@ -2025,12 +3176,12 @@ function pollPull(box, s, models) {
       const text = $(`[data-pull-text="${CSS.escape(p.model || "")}"]`);
       if (bar) { bar.classList.remove("hidden"); bar.querySelector("i").style.width = `${p.percent || 0}%`; }
       if (text) { text.classList.remove("hidden"); text.textContent = p.message || "Downloading…"; }
-      pollPull(box, s, models);
-    } catch { pollPull(box, s, models); }
+      pollPull(box, s, models, aiOptions);
+    } catch { pollPull(box, s, models, aiOptions); }
   }, 900);
 }
 
-function pollInstall(box, s, models) {
+function pollInstall(box, s, models, aiOptions) {
   clearTimeout(pollInstall._timer);
   pollInstall._timer = setTimeout(async () => {
     try {
@@ -2039,20 +3190,20 @@ function pollInstall(box, s, models) {
       if (p.state === "done") {
         toast(esc(p.message || "Local AI engine installed."), "ok", 9000);
         try { state.pull = await api("/api/ai/pull/status"); } catch { /* status refresh is best-effort */ }
-        await renderLocalAiPanel(box, s, models);
+        await renderLocalAiPanel(box, s, models, aiOptions);
         return;
       }
       if (p.state === "error") {
         toast(esc(p.message || "The engine could not be installed."), "bad", 7000);
-        await renderLocalAiPanel(box, s, models);
+        await renderLocalAiPanel(box, s, models, aiOptions);
         return;
       }
       const wrap = $("#ai-install-progress"), bar = $("#ai-install-bar"), text = $("#ai-install-text");
       if (wrap) wrap.classList.remove("hidden");
       if (bar) bar.style.width = `${p.percent || 0}%`;
       if (text) text.textContent = p.message || "Installing Local AI…";
-      pollInstall(box, s, models);
-    } catch { pollInstall(box, s, models); }
+      pollInstall(box, s, models, aiOptions);
+    } catch { pollInstall(box, s, models, aiOptions); }
   }, 1000);
 }
 
@@ -2069,7 +3220,7 @@ async function renderConflictsPanel(box) {
     </div>
     <div class="card settings-card">
       <h2>How it works</h2>
-      <p class="muted small">Non-overlapping edits merge automatically. For each overlapping clash you choose Keep PC, Keep Phone, Use AI Stitch or Manual Edit. A pre-merge copy is always saved first.</p>
+      <p class="muted small">Non-overlapping edits merge automatically. For each overlapping section you pick the PC Version, the Phone Version, Combine both with AI, or Write my own wording. A pre-merge copy is always saved first.</p>
     </div>
   </div>
   <div class="card" style="margin-top:16px">${list.length ? list.map((c) => {
@@ -2136,6 +3287,10 @@ function activityText(row) {
   if (row.action === "readiness_exported") return "Exported a filled-in AI Readiness decision register.";
   if (row.action === "readiness_explained") return `Asked Local AI to explain readiness question ${d.question_id || ""}.`;
   if (row.action === "readiness_action_plan") return `Drafted a 30-60-90 day action plan from ${d.actions ?? 0} open items.`;
+  if (row.action === "client_review_shared") return `Shared a client review link for ${d.client || "a client"}.`;
+  if (row.action === "client_page_opened") return `Opened the client review page for assessment #${d.assessment_id ?? ""}.`;
+  if (row.action === "client_review_completed") return `Client review submitted by ${d.reviewer || "the client"} with ${d.comments ?? 0} comment${d.comments === 1 ? "" : "s"}.`;
+  if (row.action === "client_review_asked") return `Client asked about ${d.item_id || "their review"}${d.ai ? " with Local AI" : " (Local AI was offline)"}.`;
   const label = String(row.action || "activity").replace(/_/g, " ");
   return `${label.charAt(0).toUpperCase()}${label.slice(1)}${file ? ` · ${file}` : ""}.`;
 }
@@ -2163,12 +3318,45 @@ async function renderActivityPanel(box) {
 
 /* ============================================================ boot */
 $$(".nav-item").forEach((n) => n.onclick = () => go(n.dataset.route));
-$("#global-search-form").onsubmit = (e) => { e.preventDefault(); const q = $("#global-search").value.trim(); if (q) go(`search?q=${encodeURIComponent(q)}`); };
-document.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#global-search").focus(); } });
+const quickSearch = $("#quick-search");
+function openQuickSearch() {
+  if (!quickSearch) return;
+  if (!quickSearch.open) quickSearch.showModal();
+  const input = $("#global-search");
+  if (input) { input.value = ""; input.focus(); }
+}
+$("#global-search-form")?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = $("#global-search")?.value.trim() || "";
+  if (!q) return;
+  quickSearch?.close();
+  go(`files?q=${encodeURIComponent(q)}`);
+});
+$("#quick-search-ask")?.addEventListener("click", () => {
+  const q = $("#global-search")?.value.trim() || "";
+  quickSearch?.close();
+  go(q ? `ask?q=${encodeURIComponent(q)}` : "ask");
+});
+quickSearch?.addEventListener("click", (e) => { if (e.target === quickSearch) quickSearch.close(); });
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    openQuickSearch();
+    return;
+  }
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+  const target = e.target;
+  if (target && target.closest && target.closest("input, textarea, select, [contenteditable='true']")) return;
+  const card = document.querySelector(".focus-card");
+  if (card && document.getElementById("focus-options") && /^[1-5]$/.test(e.key)) {
+    e.preventDefault();
+    rwSetScore(card.dataset.q, Number(e.key));
+  }
+});
 window.addEventListener("hashchange", route);
 
 (async () => {
-  try { const { settings } = await api("/api/settings"); applyTheme(settings.theme); } catch { /* Elevate Charcoal default */ }
+  applyTheme(storedTheme() || "light");
   await refreshHealth();
   route();
   setInterval(refreshHealth, 15000);

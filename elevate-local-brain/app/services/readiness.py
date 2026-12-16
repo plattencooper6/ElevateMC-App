@@ -8,6 +8,8 @@ from __future__ import annotations
 import io
 import json
 import re
+import secrets
+import sqlite3
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -19,6 +21,8 @@ from .. import config, database as db
 STAGE_IDS = ("pilot", "build_at_scale", "wider_rollout")
 ASSESSMENT_STATUSES = ("draft", "in_progress", "complete")
 DEVELOPMENT_STATUSES = ("not_started", "in_progress", "complete", "na")
+CLIENT_REVIEW_STATUSES = ("none", "shared", "completed")
+CLIENT_ITEM_TYPES = ("readiness", "development", "general")
 PRIORITY_ORDER = {"High": 0, "Medium": 1, "Low": 2}
 
 STAGE_LABELS = {
@@ -36,6 +40,14 @@ DEVELOPMENT_STATUS_LABELS = {
     "in_progress": "In Progress",
     "complete": "Complete",
     "na": "N/A",
+}
+# Friendly labels shown to clients instead of the internal 1–5 maturity scale.
+SCORE_LABELS = {
+    1: "Just starting",
+    2: "Getting started",
+    3: "Making progress",
+    4: "Well established",
+    5: "Leading practice",
 }
 
 _schema_cache: dict | None = None
@@ -176,7 +188,9 @@ def list_assessments() -> list[dict]:
         "(SELECT COUNT(*) FROM readiness_responses r "
         " WHERE r.assessment_id=a.id AND r.score IS NOT NULL) AS readiness_answered, "
         "(SELECT COUNT(*) FROM development_responses d "
-        " WHERE d.assessment_id=a.id AND d.status IN ('complete','na')) AS development_done "
+        " WHERE d.assessment_id=a.id AND d.status IN ('complete','na')) AS development_done, "
+        "(SELECT COUNT(*) FROM client_comments c "
+        " WHERE c.assessment_id=a.id AND TRIM(c.comment_text)<>'') AS comment_count "
         "FROM readiness_assessments a "
         "ORDER BY a.updated_at DESC, a.id DESC"
     )
@@ -269,9 +283,139 @@ def duplicate_assessment(assessment_id: int) -> dict:
 
 def delete_assessment(assessment_id: int) -> None:
     _assessment_row(assessment_id)
+    db.execute("DELETE FROM client_comments WHERE assessment_id=?", (int(assessment_id),))
     db.execute("DELETE FROM readiness_responses WHERE assessment_id=?", (int(assessment_id),))
     db.execute("DELETE FROM development_responses WHERE assessment_id=?", (int(assessment_id),))
     db.execute("DELETE FROM readiness_assessments WHERE id=?", (int(assessment_id),))
+
+
+# ------------------------------------------------------------------ client sharing
+def assessment_by_share_token(token: str | None) -> dict | None:
+    """Resolve a client review link. Unknown or empty tokens simply return None."""
+    value = str(token or "").strip()
+    if not value:
+        return None
+    row = db.query_one("SELECT * FROM readiness_assessments WHERE share_token=?", (value,))
+    return dict(row) if row else None
+
+
+def share_assessment(assessment_id: int) -> dict:
+    """Return the existing share token, or create a cryptographically random one."""
+    row = _assessment_row(assessment_id)
+    token = (row.get("share_token") or "").strip()
+    if not token:
+        for _ in range(6):
+            candidate = secrets.token_urlsafe(16)
+            try:
+                db.execute(
+                    "UPDATE readiness_assessments SET share_token=? "
+                    "WHERE id=? AND (share_token IS NULL OR share_token='')",
+                    (candidate, int(assessment_id)),
+                )
+            except sqlite3.IntegrityError:
+                continue
+            row = _assessment_row(assessment_id)
+            token = (row.get("share_token") or "").strip()
+            if token:
+                break
+        if not token:
+            raise RuntimeError("Could not create a unique client review link.")
+    if row.get("client_review_status") in (None, "", "none"):
+        db.execute(
+            "UPDATE readiness_assessments SET client_review_status='shared', updated_at=? "
+            "WHERE id=? AND (client_review_status IS NULL OR client_review_status='none')",
+            (db.now_iso(), int(assessment_id)),
+        )
+    return {"token": token, "assessment": _assessment_row(assessment_id)}
+
+
+def _client_comment_rows(assessment_id: int) -> list[dict]:
+    return db.query(
+        "SELECT id, assessment_id, item_type, item_id, comment_text, author_name, "
+        "created_at, updated_at FROM client_comments WHERE assessment_id=? ORDER BY id ASC",
+        (int(assessment_id),),
+    )
+
+
+def _validate_client_item(item_type: str, item_id: str) -> tuple[str, str]:
+    kind = str(item_type or "").strip().lower()
+    if kind not in CLIENT_ITEM_TYPES:
+        raise ValueError("Comment type must be readiness, development or general.")
+    item = str(item_id or "").strip()
+    if kind == "general":
+        return kind, "general"
+    if not item:
+        raise ValueError("Choose an item to comment on.")
+    if kind == "readiness" and readiness_question(item) is None:
+        raise KeyError("Readiness item not found")
+    if kind == "development" and development_question(item) is None:
+        raise KeyError("Development item not found")
+    return kind, item
+
+
+def save_client_comment(token: str, item_type: str, item_id: str,
+                        comment_text: str, author_name: str = "") -> dict:
+    """Create or update one client comment. Empty comments are removed cleanly."""
+    assessment = assessment_by_share_token(token)
+    if not assessment:
+        raise KeyError("Client review link not found")
+    if (assessment.get("client_review_status") or "none") == "completed":
+        raise ValueError("This review has already been submitted and is read-only.")
+    kind, item = _validate_client_item(item_type, item_id)
+    text = str(comment_text or "").strip()[:8000]
+    author = str(author_name or "").strip()[:200]
+    assessment_id = int(assessment["id"])
+    if not text:
+        db.execute(
+            "DELETE FROM client_comments WHERE assessment_id=? AND item_type=? AND item_id=?",
+            (assessment_id, kind, item),
+        )
+        return {"comment": None, "deleted": True,
+                "comment_count": len(_client_comment_rows(assessment_id))}
+    now = db.now_iso()
+    db.execute(
+        "INSERT INTO client_comments"
+        "(assessment_id, item_type, item_id, comment_text, author_name, created_at, updated_at) "
+        "VALUES (?,?,?,?,?,?,?) ON CONFLICT(assessment_id, item_type, item_id) DO UPDATE SET "
+        "comment_text=excluded.comment_text, author_name=excluded.author_name, "
+        "updated_at=excluded.updated_at",
+        (assessment_id, kind, item, text, author, now, now),
+    )
+    comment = db.query_one(
+        "SELECT id, assessment_id, item_type, item_id, comment_text, author_name, "
+        "created_at, updated_at FROM client_comments "
+        "WHERE assessment_id=? AND item_type=? AND item_id=?",
+        (assessment_id, kind, item),
+    )
+    return {"comment": comment, "deleted": False,
+            "comment_count": len(_client_comment_rows(assessment_id))}
+
+
+def complete_client_review(token: str, reviewer_name: str = "") -> dict:
+    """Mark the client review as submitted and return the updated confirmation."""
+    assessment = assessment_by_share_token(token)
+    if not assessment:
+        raise KeyError("Client review link not found")
+    name = str(reviewer_name or "").strip()[:200]
+    now = db.now_iso()
+    db.execute(
+        "UPDATE readiness_assessments SET client_review_status='completed', "
+        "client_reviewer_name=?, client_submitted_at=?, updated_at=? WHERE id=?",
+        (name or assessment.get("client_reviewer_name") or "", now, now,
+         int(assessment["id"])),
+    )
+    if name:
+        db.execute(
+            "UPDATE client_comments SET author_name=? "
+            "WHERE assessment_id=? AND TRIM(author_name)=''",
+            (name, int(assessment["id"])),
+        )
+    row = _assessment_row(int(assessment["id"]))
+    return {
+        "assessment": row,
+        "submitted_at": now,
+        "comment_count": len(_client_comment_rows(int(assessment["id"]))),
+    }
 
 
 def _touch(assessment_id: int, status_if_draft: bool = True) -> None:
@@ -554,6 +698,367 @@ def get_summary(assessment_id: int) -> dict:
     assessment = _assessment_row(assessment_id)
     readiness, development = _response_maps(assessment_id)
     return summarize(assessment, readiness, development)
+
+
+# ------------------------------------------------------------------ client portal
+def _plain_option_text(question: dict, score: int | None) -> str:
+    options = question.get("options") or []
+    if score is None:
+        return ""
+    try:
+        index = int(score) - 1
+    except (TypeError, ValueError):
+        return ""
+    if 0 <= index < len(options):
+        return re.sub(r"^\s*\d+\s*[–—−-]\s*", "", str(options[index])).strip()
+    return ""
+
+
+def _readiness_client_item(question: dict, stored: dict | None, stage: str,
+                           stage_label: str) -> dict:
+    stored = stored or {}
+    score = stored.get("score")
+    minimum = minimum_score(question, stage)
+    state = threshold_state(question, score, stage)
+    if state == "pass":
+        status, badge = "pass", "Ready"
+        why = (f"You are at or above the minimum expected for the {stage_label} stage. "
+               "Keep this in place as you move forward.")
+    elif state == "fail":
+        status, badge = "gap", "Needs Attention"
+        if score is None:
+            why = (f"This has not been assessed yet, and the {stage_label} stage expects a "
+                   f"score of at least {minimum}. It is worth a conversation before you start.")
+        else:
+            why = (f"Your score is below the minimum expected for the {stage_label} stage. "
+                   "Closing this gap will make the pilot safer and smoother.")
+    else:
+        status, badge = "not_required", "Ready"
+        why = (f"There is no minimum score for this question at the {stage_label} stage, "
+               "but it still contributes to your overall average.")
+    score_value = int(score) if score is not None else None
+    return {
+        "item_type": "readiness",
+        "item_id": question["id"],
+        "title": question.get("question") or "",
+        "level_id": question.get("level_id"),
+        "level_name": question.get("level_name"),
+        "level_short_name": question.get("level_short_name"),
+        "score": score_value,
+        "score_label": SCORE_LABELS.get(score_value, "Not yet assessed")
+        if score_value is not None else "Not yet assessed",
+        "score_option": _plain_option_text(question, score_value),
+        "minimum": minimum,
+        "status": status,
+        "badge": badge,
+        "priority": question.get("pre_pilot_priority") or "Low",
+        "why": why,
+    }
+
+
+def _development_client_item(question: dict, foundation: dict,
+                             stored: dict | None) -> dict:
+    stored = stored or {}
+    status = str(stored.get("status") or "not_started")
+    if status not in DEVELOPMENT_STATUSES:
+        status = "not_started"
+    required = question.get("required_before_pilot") == "Yes"
+    later = question.get("can_be_developed_after_pilot") == "Yes"
+    if required:
+        group = "before_pilot"
+    elif later:
+        group = "later"
+    else:
+        group = "before_pilot"
+    if required and status not in ("complete", "na"):
+        badge = "Required Before Pilot"
+        why = "This must be in place before a pilot starts."
+    elif status in ("complete", "na"):
+        badge = "Ready"
+        why = ("This is already in place, so it is not holding you back."
+               if required else "This is complete or marked not applicable.")
+    else:
+        badge = "Needs Attention"
+        why = ("This can wait until after the pilot, so it is not blocking you today."
+               if later else
+               "This is best progressed around the pilot, but it is not a hard blocker today.")
+    return {
+        "item_type": "development",
+        "item_id": question["id"],
+        "title": question.get("question") or "",
+        "foundation_id": question.get("foundation_id"),
+        "foundation_name": question.get("foundation_name"),
+        "status": status,
+        "status_label": DEVELOPMENT_STATUS_LABELS[status],
+        "badge": badge,
+        "group": group,
+        "required_before_pilot": required,
+        "can_be_developed_during_pilot": question.get("can_be_developed_during_pilot"),
+        "can_be_developed_after_pilot": question.get("can_be_developed_after_pilot"),
+        "why": why,
+    }
+
+
+def _client_verdict(summary: dict, attention_count: int) -> dict:
+    stage_label = summary["stage_label"]
+    if summary["verdict"] == "ready":
+        return {
+            "code": "ready",
+            "label": "Ready to go",
+            "headline": f"Ready for {stage_label} — no items are blocking you.",
+            "reason": ("All the minimum standards and must-have items for this stage are "
+                       "covered."),
+            "attention_count": attention_count,
+        }
+    if summary["verdict"] == "gaps_to_close":
+        plural = "" if attention_count == 1 else "s"
+        return {
+            "code": "gaps_to_close",
+            "label": "Almost ready",
+            "headline": (f"Almost ready for {stage_label} — {attention_count} item{plural} "
+                         "need attention before starting."),
+            "reason": ("The must-have items are covered, but some standards are still below "
+                       "the level expected for this stage."),
+            "attention_count": attention_count,
+        }
+    plural = "" if attention_count == 1 else "s"
+    return {
+        "code": "not_ready",
+        "label": "Not ready yet",
+        "headline": (f"Not ready for {stage_label} yet — {attention_count} priority "
+                     f"item{plural} need attention first."),
+        "reason": ("Some high-priority standards or must-have items still need work before "
+                   "a pilot can start safely."),
+        "attention_count": attention_count,
+    }
+
+
+def client_portal(token: str) -> dict:
+    """A deliberately small, client-safe view of exactly one assessment."""
+    assessment = assessment_by_share_token(token)
+    if not assessment:
+        raise KeyError("Client review link not found")
+    assessment_id = int(assessment["id"])
+    readiness_responses, development_responses = _response_maps(assessment_id)
+    summary = summarize(assessment, readiness_responses, development_responses)
+    catalog = _catalog()
+    stage = summary["stage"]
+    stage_label = summary["stage_label"]
+
+    levels_out = []
+    for level in catalog["levels"]:
+        summary_level = next(
+            (item for item in summary["levels"] if item["id"] == level["id"]), None)
+        minimums = [minimum_score(question, stage) for question in level["questions"]]
+        minimums = [int(value) for value in minimums if value is not None]
+        target_average = round(sum(minimums) / len(minimums), 2) if minimums else 0.0
+        average = (summary_level or {}).get("average", 0.0)
+        levels_out.append({
+            "id": level["id"],
+            "name": level["name"],
+            "short_name": level["short_name"],
+            "heading": level["heading"],
+            "description": level["description"],
+            "answered": (summary_level or {}).get("answered", 0),
+            "total": (summary_level or {}).get("total", len(level["questions"])),
+            "average": average,
+            "average_percent": round(average / 5 * 100) if average else 0,
+            "target_average": target_average,
+            "target_percent": round(target_average / 5 * 100) if target_average else 0,
+            "status": "pass" if (summary_level or {}).get("failed", 0) == 0 else "gap",
+        })
+
+    readiness_items = []
+    for level in catalog["levels"]:
+        for question in level["questions"]:
+            readiness_items.append(_readiness_client_item(
+                question,
+                readiness_responses.get(question["id"]),
+                stage,
+                stage_label,
+            ))
+
+    development_items = []
+    for foundation in catalog["foundations"]:
+        for question in foundation["questions"]:
+            development_items.append(_development_client_item(
+                question,
+                foundation,
+                development_responses.get(question["id"]),
+            ))
+
+    readiness_attention = sum(1 for item in readiness_items if item["status"] == "gap")
+    development_attention = sum(
+        1 for item in development_items
+        if item["required_before_pilot"] and item["status"] not in ("complete", "na")
+    )
+    attention_count = readiness_attention + development_attention
+    comments = [
+        {key: value for key, value in row.items() if key != "assessment_id"}
+        for row in _client_comment_rows(assessment_id)
+    ]
+    development_groups = [
+        {
+            "id": "before_pilot",
+            "label": "Before pilot",
+            "items": [item for item in development_items if item["group"] == "before_pilot"],
+        },
+        {
+            "id": "later",
+            "label": "Can wait until after pilot",
+            "items": [item for item in development_items if item["group"] == "later"],
+        },
+    ]
+    return {
+        "assessment": {
+            "id": assessment_id,
+            "client_name": assessment.get("client_name") or "",
+            "project_name": assessment.get("project_name") or "",
+            "target_stage": stage,
+            "target_stage_label": stage_label,
+            "client_review_status": assessment.get("client_review_status") or "none",
+            "client_reviewer_name": assessment.get("client_reviewer_name"),
+            "client_submitted_at": assessment.get("client_submitted_at"),
+        },
+        "verdict": _client_verdict(summary, attention_count),
+        "levels": levels_out,
+        "readiness": {
+            "items": readiness_items,
+            "answered": summary["readiness"]["answered"],
+            "total": summary["readiness"]["total"],
+            "required": summary["readiness"]["required"],
+            "passed": summary["readiness"]["passed"],
+            "attention_count": readiness_attention,
+        },
+        "development": {
+            "items": development_items,
+            "groups": development_groups,
+            "required_total": summary["development"]["required_total"],
+            "required_complete": summary["development"]["required_complete"],
+            "attention_count": development_attention,
+        },
+        "comments": comments,
+        "comment_count": len(comments),
+    }
+
+
+def consultant_client_review(assessment_id: int) -> dict:
+    """Consultant-facing review data with every item and the client's exact comments."""
+    data = get_assessment(assessment_id)
+    assessment = data["assessment"]
+    readiness_responses = data["readiness_responses"]
+    development_responses = data["development_responses"]
+    stage = data["summary"]["stage"]
+    stage_label = data["summary"]["stage_label"]
+    catalog = _catalog()
+    comments = _client_comment_rows(assessment_id)
+    comment_map = {(c["item_type"], c["item_id"]): c for c in comments}
+
+    items = []
+    for level in catalog["levels"]:
+        for question in level["questions"]:
+            item = _readiness_client_item(
+                question, readiness_responses.get(question["id"]), stage, stage_label)
+            item["comment"] = comment_map.get(("readiness", question["id"]))
+            items.append(item)
+    for foundation in catalog["foundations"]:
+        for question in foundation["questions"]:
+            item = _development_client_item(
+                question, foundation, development_responses.get(question["id"]))
+            item["comment"] = comment_map.get(("development", question["id"]))
+            items.append(item)
+
+    return {
+        "assessment": assessment,
+        "summary": data["summary"],
+        "comments": comments,
+        "comment_count": len(comments),
+        "items": items,
+    }
+
+
+def find_client_item(payload: dict, item_type: str | None,
+                     item_id: str | None) -> dict | None:
+    """Resolve the optional item a client is asking about, scoped to their report."""
+    if not item_type and not item_id:
+        return None
+    if not item_type or not item_id:
+        raise ValueError("Provide both item_type and item_id, or neither.")
+    kind = str(item_type).strip().lower()
+    if kind == "general":
+        return None
+    if kind not in ("readiness", "development"):
+        raise ValueError("Item type must be readiness, development or general.")
+    item = str(item_id).strip()
+    bucket = payload["readiness"]["items"] if kind == "readiness" \
+        else payload["development"]["items"]
+    for entry in bucket:
+        if entry["item_id"] == item:
+            return entry
+    raise KeyError("Item not found in this report")
+
+
+def _client_item_line(entry: dict) -> str:
+    if entry.get("item_type") == "development":
+        return (
+            f"- {entry.get('item_id')} [{entry.get('foundation_name') or ''}] "
+            f"{entry.get('title') or ''} | {entry.get('status_label') or ''} | "
+            f"{entry.get('badge') or ''}"
+        )
+    minimum = entry.get("minimum") if entry.get("minimum") is not None else "no minimum"
+    score = f"{entry.get('score')}/5 ({entry.get('score_label')})" \
+        if entry.get("score") is not None else "not assessed"
+    return (
+        f"- {entry.get('item_id')} [{entry.get('level_name') or ''}] "
+        f"{entry.get('title') or ''} | score {score} | stage minimum {minimum} | "
+        f"{entry.get('badge') or ''}"
+    )
+
+
+def client_ai_context(payload: dict, item: dict | None = None) -> str:
+    """Build a compact prompt context from ONE assessment only — never documents or notes.
+
+    When the client asks about a specific item only that item is sent. For a
+    general question only the failed gaps / must-have blockers are sent, never
+    the full readiness schema, so the prompt stays small and fast on CPU.
+    """
+    assessment = payload["assessment"]
+    verdict = payload["verdict"]
+    lines = [
+        f"Client: {assessment.get('client_name') or '—'}",
+        f"Project: {assessment.get('project_name') or '—'}",
+        f"Target stage: {assessment.get('target_stage_label')}",
+        f"Overall result: {verdict.get('label')} — {verdict.get('headline')}",
+        f"Readiness standards met: {payload['readiness'].get('passed')} of "
+        f"{payload['readiness'].get('required')}",
+        f"Must-have development items complete: "
+        f"{payload['development'].get('required_complete')} of "
+        f"{payload['development'].get('required_total')}",
+    ]
+    if item:
+        lines += [
+            "",
+            "The client is asking about this specific item:",
+            _client_item_line(item),
+            f"- Current status: {item.get('score_label') or item.get('status_label') or ''}",
+            f"- Stage minimum: {item.get('minimum') if item.get('minimum') is not None else 'no minimum'}",
+            f"- Why it matters: {item.get('why') or ''}",
+        ]
+        return "\n".join(lines)
+
+    gaps = [entry for entry in payload["readiness"].get("items") or []
+            if entry.get("status") == "gap"]
+    blockers = [entry for entry in payload["development"].get("items") or []
+                if entry.get("required_before_pilot")
+                and entry.get("status") not in ("complete", "na")]
+    lines += ["", "Items that need attention:"]
+    if gaps:
+        lines += [_client_item_line(entry) for entry in gaps]
+    if blockers:
+        lines += [_client_item_line(entry) for entry in blockers]
+    if not gaps and not blockers:
+        lines.append("- No items need attention at this stage.")
+    return "\n".join(lines)
 
 
 # ------------------------------------------------------------------ export

@@ -12,11 +12,12 @@ import re
 import subprocess
 import sys
 import threading
+import webbrowser
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -48,6 +49,22 @@ def _restart_watcher() -> None:
     _start_watcher()
 
 
+def _ai_warmup_background() -> None:
+    """Start Ollama if needed, then load the active model into RAM.
+
+    Runs only in a daemon thread so the window never waits on Local AI, and
+    fails silently when Ollama is offline or not installed yet.
+    """
+    try:
+        ai_engine.ensure_running()
+    except Exception as e:  # a warm-up hiccup must never break startup
+        log.debug("AI warm-up start skipped: %s", e)
+    try:
+        ai_engine.prewarm_active_model()
+    except Exception as e:
+        log.debug("AI pre-warm skipped: %s", e)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _watcher
@@ -57,9 +74,11 @@ async def lifespan(app: FastAPI):
     n = indexer.full_scan()
     log.info("Indexed %d file(s) in %s", n, config.ONEDRIVE_DIR)
     _start_watcher()
-    # Never block the window from appearing while Local AI warms up.
+    # Never block the window from appearing while Local AI warms up. The same
+    # background thread starts the engine (when allowed) and then pre-warms
+    # the active model with the saved keep_alive (30m by default).
     if os.environ.get("ELEVATE_NO_AI_AUTOSTART") != "1":
-        threading.Thread(target=ai_engine.ensure_running, daemon=True).start()
+        threading.Thread(target=_ai_warmup_background, daemon=True).start()
     db.audit("app_start", detail={"indexed": n, "provider": config.current_provider()})
     yield
     if _watcher:
@@ -117,6 +136,11 @@ def health():
 @app.get("/api/settings")
 def get_settings():
     return {"settings": config.load_settings(), "models": config.AVAILABLE_MODELS,
+            "ai_speed_options": config.AI_SPEED_OPTIONS,
+            "speed_options": config.AI_SPEED_OPTIONS,
+            "num_ctx_options": config.NUM_CTX_OPTIONS,
+            "keep_alive_options": config.KEEP_ALIVE_OPTIONS,
+            "temperature_options": config.TEMPERATURE_OPTIONS,
             "provider": config.current_provider(), "provider_label": config.provider_label(),
             "workspace": str(config.ONEDRIVE_DIR)}
 
@@ -183,17 +207,21 @@ def ai_install_status():
 
 class SettingsIn(BaseModel):
     model: str | None = None
+    ai_speed: str | None = None
+    speed: str | None = None
+    aiSpeed: str | None = None
     num_ctx: int | None = None
-    keep_alive: str | None = None
+    keep_alive: str | int | None = None
     temperature: float | None = None
     theme: str | None = None
 
 
 @app.post("/api/settings")
 def set_settings(body: SettingsIn):
-    s = config.save_settings(body.model_dump())
+    updates = {k: v for k, v in body.model_dump().items() if v is not None}
+    s = config.save_settings(updates)
     db.audit("settings_changed", detail=s)
-    return {"settings": s}
+    return {"settings": s, "ai_speed": s.get("ai_speed"), "speed": s.get("ai_speed")}
 
 
 # ------------------------------------------------------------------ documents
@@ -290,11 +318,18 @@ def _cited_sources(result: dict, fallback: list[dict]) -> list[dict]:
 
 @app.post("/api/ask")
 def ask(body: AskIn):
-    snippets = indexer.search(body.question, limit=6, doc_id=body.doc_id)
-    try:
-        result = ai_engine.answer_question(body.question, snippets)
-    except ai_engine.AIUnavailable as e:
-        result = {"answer": None, "ai": False, "error": str(e), "sources": snippets, "citations": []}
+    snippets = indexer.ask_snippets(body.question, doc_id=body.doc_id, limit=6)
+    if body.doc_id is not None and not snippets:
+        result = {
+            "answer": "This file has no readable text to search.",
+            "citations": [], "sources": [], "ai": False,
+        }
+    else:
+        try:
+            result = ai_engine.answer_question(body.question, snippets)
+        except ai_engine.AIUnavailable as e:
+            result = {"answer": None, "ai": False, "error": str(e), "sources": snippets,
+                      "citations": []}
     db.audit("ask", detail={
         "question": body.question[:200],
         "sources": len(result.get("sources") or snippets),
@@ -303,6 +338,66 @@ def ask(body: AskIn):
         "cited_sources": _cited_sources(result, snippets),
     })
     return result
+
+
+# ------------------------------------------------------------------ streaming (SSE)
+def _sse(event: dict) -> str:
+    return f"data: {json.dumps(event, ensure_ascii=False, default=str)}\n\n"
+
+
+def _stream_response(generator) -> StreamingResponse:
+    return StreamingResponse(
+        generator, media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/ask/stream")
+@app.post("/api/ask-stream")
+def ask_stream(body: AskIn):
+    """SSE twin of /api/ask: token events live, then one done event with sources."""
+    snippets = indexer.ask_snippets(body.question, doc_id=body.doc_id, limit=6)
+    if body.doc_id is not None and not snippets:
+        result = {"answer": "This file has no readable text to search.",
+                  "citations": [], "sources": [], "ai": False}
+        db.audit("ask", detail={"question": body.question[:200], "sources": 0,
+                                "ai": False, "citations": [], "cited_sources": [],
+                                "stream": True})
+        def _empty():
+            yield _sse({"type": "done", **result})
+        return _stream_response(_empty())
+
+    def _generate():
+        full = ""
+        try:
+            for chunk in ai_engine.stream_answer_question(body.question, snippets):
+                if not chunk:
+                    continue
+                full += chunk
+                yield _sse({"type": "token", "text": chunk})
+        except ai_engine.AIUnavailable as e:
+            result = {"answer": None, "ai": False, "error": str(e), "sources": snippets,
+                      "citations": []}
+            yield _sse({"type": "error", "error": str(e), "detail": str(e),
+                        "message": str(e), "offline": True, "ai": False,
+                        "answer": None, "citations": [], "sources": snippets})
+            yield _sse({"type": "done", **result})
+            db.audit("ask", detail={
+                "question": body.question[:200], "sources": len(snippets), "ai": False,
+                "citations": [], "cited_sources": _cited_sources(result, snippets),
+                "stream": True})
+            return
+        citations = sorted({int(n) for n in re.findall(r"\[(\d+)\]", full)
+                            if 1 <= int(n) <= len(snippets)})
+        result = {"answer": full, "citations": citations, "sources": snippets,
+                  "confidence": "medium", "ai": True}
+        yield _sse({"type": "done", **result})
+        db.audit("ask", detail={
+            "question": body.question[:200], "sources": len(snippets), "ai": True,
+            "citations": citations, "cited_sources": _cited_sources(result, snippets),
+            "stream": True})
+
+    return _stream_response(_generate())
 
 
 # ------------------------------------------------------------------ edits
@@ -548,6 +643,28 @@ class ReadinessExplainIn(BaseModel):
     question_id: str
 
 
+class ClientCommentIn(BaseModel):
+    item_type: str
+    item_id: str
+    comment_text: str = ""
+    author_name: str = ""
+
+
+class ClientCompleteIn(BaseModel):
+    reviewer_name: str | None = None
+
+
+class ClientAskIn(BaseModel):
+    question: str
+    item_type: str | None = None
+    item_id: str | None = None
+
+
+def _client_url(request: Request, token: str) -> str:
+    """Use the live loopback server address so the link opens on this laptop."""
+    return f"{str(request.base_url).rstrip('/')}/client/{token}"
+
+
 @app.get("/api/readiness/schema")
 def readiness_schema():
     return readiness.load_schema()
@@ -614,6 +731,45 @@ def readiness_duplicate(assessment_id: int):
     return copy
 
 
+@app.post("/api/readiness/{assessment_id}/share")
+def readiness_share(assessment_id: int, request: Request):
+    """Create (or reuse) the single client review link for this assessment."""
+    try:
+        shared = readiness.share_assessment(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    url = _client_url(request, shared["token"])
+    db.audit("client_review_shared", detail={
+        "assessment_id": assessment_id,
+        "client": shared["assessment"].get("client_name") or "",
+    })
+    return {"token": shared["token"], "url": url}
+
+
+@app.post("/api/readiness/{assessment_id}/open-client-page")
+def readiness_open_client_page(assessment_id: int, request: Request):
+    """Open the client review page in the laptop's normal browser, outside pywebview."""
+    try:
+        shared = readiness.share_assessment(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    url = _client_url(request, shared["token"])
+    try:
+        webbrowser.open(url)
+    except Exception as e:  # a missing default browser must not break the app
+        log.warning("could not open client review page: %s", e)
+    db.audit("client_page_opened", detail={"assessment_id": assessment_id})
+    return {"url": url}
+
+
+@app.get("/api/readiness/{assessment_id}/client-review")
+def readiness_client_review(assessment_id: int):
+    try:
+        return readiness.consultant_client_review(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+
+
 @app.put("/api/readiness/{assessment_id}/responses/{question_id}")
 def readiness_save_response(assessment_id: int, question_id: str, body: ReadinessResponseIn):
     try:
@@ -660,16 +816,22 @@ def readiness_export(assessment_id: int):
     )
 
 
-@app.post("/api/readiness/{assessment_id}/explain")
-def readiness_explain(assessment_id: int, body: ReadinessExplainIn):
+def _readiness_explain_target(assessment_id: int, question_id: str):
     try:
         assessment = readiness.get_assessment(assessment_id)["assessment"]
-        question = readiness.readiness_question(body.question_id)
+        question = readiness.readiness_question(question_id)
     except KeyError:
         raise HTTPException(404, "Assessment not found")
     if question is None:
         raise HTTPException(404, "Readiness question not found")
     minimum = readiness.minimum_score(question, assessment["target_stage"])
+    return assessment, question, minimum
+
+
+@app.post("/api/readiness/{assessment_id}/explain")
+def readiness_explain(assessment_id: int, body: ReadinessExplainIn):
+    assessment, question, minimum = _readiness_explain_target(assessment_id, body.question_id)
+    cached = ai_engine.get_cached_explanation(body.question_id) is not None
     result = ai_engine.explain_readiness_question(
         question,
         question.get("level_name") or "Readiness",
@@ -678,8 +840,44 @@ def readiness_explain(assessment_id: int, body: ReadinessExplainIn):
         question.get("pre_pilot_priority"),
     )
     db.audit("readiness_explained", detail={
-        "assessment_id": assessment_id, "question_id": body.question_id})
-    return {"ok": True, "ai": True, "question_id": body.question_id, **result}
+        "assessment_id": assessment_id, "question_id": body.question_id, "cached": cached})
+    return {"ok": True, "ai": True, "question_id": body.question_id, "cached": cached, **result}
+
+
+@app.post("/api/readiness/{assessment_id}/explain/stream")
+@app.post("/api/readiness/{assessment_id}/explain-stream")
+def readiness_explain_stream(assessment_id: int, body: ReadinessExplainIn):
+    """SSE twin of /explain: words stream live; the done event carries the parsed fields."""
+    assessment, question, minimum = _readiness_explain_target(assessment_id, body.question_id)
+    cached_before = ai_engine.get_cached_explanation(body.question_id) is not None
+
+    def _generate():
+        full = ""
+        try:
+            for chunk in ai_engine.stream_explain_readiness_question(
+                    question, question.get("level_name") or "Readiness",
+                    assessment["stage_label"], minimum,
+                    question.get("pre_pilot_priority")):
+                if not chunk:
+                    continue
+                full += chunk
+                yield _sse({"type": "token", "text": chunk})
+        except ai_engine.AIUnavailable as e:
+            yield _sse({"type": "error", "error": str(e), "detail": str(e),
+                        "message": str(e), "offline": True})
+            yield _sse({"type": "done", "ok": False, "ai": False, "offline": True,
+                        "error": str(e), "detail": str(e), "message": str(e),
+                        "question_id": body.question_id,
+                        "explanation": "", "example": "", "text": full})
+            return
+        parsed = ai_engine.parse_explanation_text(full)
+        yield _sse({"type": "done", "ok": True, "ai": True, "cached": cached_before,
+                    "question_id": body.question_id, "text": full, **parsed})
+        db.audit("readiness_explained", detail={
+            "assessment_id": assessment_id, "question_id": body.question_id,
+            "cached": cached_before, "stream": True})
+
+    return _stream_response(_generate())
 
 
 @app.post("/api/readiness/{assessment_id}/action-plan")
@@ -697,6 +895,165 @@ def readiness_action_plan(assessment_id: int):
         "assessment_id": assessment_id, "actions": len(summary.get("actions") or [])})
     return {"ok": True, "ai": True, "plan": plan,
             "actions": len(summary.get("actions") or [])}
+
+
+@app.post("/api/readiness/{assessment_id}/action-plan/stream")
+@app.post("/api/readiness/{assessment_id}/action-plan-stream")
+def readiness_action_plan_stream(assessment_id: int):
+    """SSE twin of /action-plan: the plan text streams live, done carries the parsed plan."""
+    try:
+        data = readiness.get_assessment(assessment_id)
+    except KeyError:
+        raise HTTPException(404, "Assessment not found")
+    summary = data["summary"]
+    if not summary.get("actions"):
+        def _empty():
+            yield _sse({"type": "done", "ok": True, "ai": False, "plan": None,
+                        "message": "No gaps or incomplete items to plan.", "text": ""})
+        return _stream_response(_empty())
+
+    def _generate():
+        full = ""
+        try:
+            for chunk in ai_engine.stream_readiness_action_plan(data["assessment"], summary):
+                if not chunk:
+                    continue
+                full += chunk
+                yield _sse({"type": "token", "text": chunk})
+        except ai_engine.AIUnavailable as e:
+            yield _sse({"type": "error", "error": str(e), "detail": str(e),
+                        "message": str(e), "offline": True})
+            yield _sse({"type": "done", "ok": False, "ai": False, "offline": True,
+                        "plan": None, "error": str(e), "detail": str(e),
+                        "message": str(e), "text": full})
+            return
+        plan = ai_engine.parse_action_plan_text(full)
+        yield _sse({"type": "done", "ok": True, "ai": True, "plan": plan, "text": full,
+                    "actions": len(summary.get("actions") or [])})
+        db.audit("readiness_action_plan", detail={
+            "assessment_id": assessment_id, "actions": len(summary.get("actions") or []),
+            "stream": True})
+
+    return _stream_response(_generate())
+
+
+# ------------------------------------------------------------------ client review (scoped)
+@app.get("/api/client/{token}")
+def client_review_data(token: str):
+    """Only the shared assessment's simplified summary. No documents or other jobs."""
+    try:
+        return readiness.client_portal(token)
+    except KeyError:
+        raise HTTPException(404, "This client review link is not available.")
+
+
+@app.put("/api/client/{token}/comments")
+def client_save_comment(token: str, body: ClientCommentIn):
+    try:
+        result = readiness.save_client_comment(
+            token, body.item_type, body.item_id, body.comment_text, body.author_name)
+    except KeyError:
+        raise HTTPException(404, "This client review link or item is not available.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, **result}
+
+
+@app.post("/api/client/{token}/complete")
+def client_complete_review(token: str, body: ClientCompleteIn):
+    try:
+        result = readiness.complete_client_review(token, body.reviewer_name or "")
+        payload = readiness.client_portal(token)
+    except KeyError:
+        raise HTTPException(404, "This client review link is not available.")
+    assessment = result["assessment"]
+    db.audit("client_review_completed", detail={
+        "assessment_id": assessment["id"],
+        "client": assessment.get("client_name") or "",
+        "reviewer": result["assessment"].get("client_reviewer_name") or "",
+        "comments": result["comment_count"],
+    })
+    return {
+        "ok": True,
+        "assessment": payload["assessment"],
+        "submitted_at": result["submitted_at"],
+        "comment_count": result["comment_count"],
+        "message": "Thanks — your review has been sent to your Elevate MC consultant.",
+    }
+
+
+@app.post("/api/client/{token}/ask")
+def client_ask(token: str, body: ClientAskIn):
+    """Scoped local-AI answer. Falls back to a friendly message when Ollama is offline."""
+    question = str(body.question or "").strip()
+    if not question:
+        raise HTTPException(400, "Ask a question first.")
+    if len(question) > 4000:
+        raise HTTPException(400, "Please keep the question under 4,000 characters.")
+    try:
+        payload = readiness.client_portal(token)
+        item = readiness.find_client_item(payload, body.item_type, body.item_id)
+    except KeyError:
+        raise HTTPException(404, "This client review link or item is not available.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    context = readiness.client_ai_context(payload, item)
+    try:
+        result = ai_engine.answer_client_report_question(context, question, item)
+    except ai_engine.AIUnavailable:
+        result = {"answer": ai_engine.CLIENT_AI_OFFLINE_MESSAGE,
+                  "ai": False, "offline": True}
+    db.audit("client_review_asked", detail={
+        "assessment_id": payload["assessment"]["id"],
+        "item_type": body.item_type,
+        "item_id": body.item_id,
+        "ai": bool(result.get("ai")),
+    })
+    return {"ok": True, **result}
+
+
+@app.post("/api/client/{token}/ask/stream")
+@app.post("/api/client/{token}/ask-stream")
+def client_ask_stream(token: str, body: ClientAskIn):
+    """SSE twin of /api/client/{token}/ask, with the same friendly offline message."""
+    question = str(body.question or "").strip()
+    if not question:
+        raise HTTPException(400, "Ask a question first.")
+    if len(question) > 4000:
+        raise HTTPException(400, "Please keep the question under 4,000 characters.")
+    try:
+        payload = readiness.client_portal(token)
+        item = readiness.find_client_item(payload, body.item_type, body.item_id)
+    except KeyError:
+        raise HTTPException(404, "This client review link or item is not available.")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    context = readiness.client_ai_context(payload, item)
+
+    def _generate():
+        full = ""
+        try:
+            for chunk in ai_engine.stream_client_report_question(context, question, item):
+                if not chunk:
+                    continue
+                full += chunk
+                yield _sse({"type": "token", "text": chunk})
+        except ai_engine.AIUnavailable:
+            result = {"answer": ai_engine.CLIENT_AI_OFFLINE_MESSAGE,
+                      "ai": False, "offline": True}
+            yield _sse({"type": "done", "ok": True, **result})
+            db.audit("client_review_asked", detail={
+                "assessment_id": payload["assessment"]["id"],
+                "item_type": body.item_type, "item_id": body.item_id,
+                "ai": False, "stream": True})
+            return
+        yield _sse({"type": "done", "ok": True, "answer": full, "ai": True})
+        db.audit("client_review_asked", detail={
+            "assessment_id": payload["assessment"]["id"],
+            "item_type": body.item_type, "item_id": body.item_id,
+            "ai": True, "stream": True})
+
+    return _stream_response(_generate())
 
 
 # ------------------------------------------------------------------ audit
@@ -731,15 +1088,58 @@ def audit_export(format: str = "csv"):
 
 
 # ------------------------------------------------------------------ static UI
+CLIENT_404_HTML = """<!DOCTYPE html>
+<html lang="en-AU">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Client review link not available · Elevate MC</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+         font-family: "Segoe UI", system-ui, sans-serif; color: #fff; background: #2e2e2e; }
+  .card { width: min(520px, 100%); background: #383838; border: 1px solid #4a4a4a;
+          border-top: 4px solid #f28522; border-radius: 6px; padding: 32px; }
+  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 22px;
+           font-weight: 700; letter-spacing: .01em; }
+  .mark { width: 30px; height: 30px; border-radius: 5px; display: grid; place-items: center;
+          background: #f28522; color: #fff; font-size: 15px; }
+  h1 { margin: 0 0 10px; font-size: 24px; }
+  p { margin: 0; color: #bdbdbd; line-height: 1.6; }
+  .hint { margin-top: 18px; padding-top: 16px; border-top: 1px solid #4a4a4a; font-size: 13px; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand"><span class="mark">E</span> Elevate MC</div>
+    <h1>This review link isn’t available</h1>
+    <p>The link may have been replaced or the review is no longer shared. Your report has not
+       been changed.</p>
+    <p class="hint">Please ask your Elevate MC consultant for a fresh client review link.</p>
+  </main>
+</body>
+</html>"""
+
+
 @app.get("/")
 def index():
     return FileResponse(config.STATIC_DIR / "index.html")
 
 
+@app.get("/client/{token}")
+def client_page(token: str):
+    """Serve the standalone client page only when the token resolves to a real job."""
+    if readiness.assessment_by_share_token(token) is None:
+        return HTMLResponse(CLIENT_404_HTML, status_code=404)
+    return FileResponse(config.STATIC_DIR / "client.html")
+
+
 @app.middleware("http")
 async def no_cache_static(request: Request, call_next):
     resp: Response = await call_next(request)
-    if request.url.path.startswith("/static") or request.url.path == "/":
+    if request.url.path.startswith("/static") or request.url.path == "/" \
+            or request.url.path.startswith("/client/"):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
 
