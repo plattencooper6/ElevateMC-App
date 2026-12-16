@@ -1,4 +1,4 @@
-// Elevate MC Workspace. Vanilla ES module SPA (no build step, no CDN assets).
+// Workspace SPA. Vanilla ES module (no build step, no CDN assets).
 // Sections: core utils · shell/status · router · views (home, search, ask, files, doc, settings panels)
 
 /* ============================================================ core utils */
@@ -7,6 +7,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const main = $("#main");
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const brandName = () => document.querySelector('meta[name="brand-name"]')?.content || "";
 
 async function api(path, opts = {}) {
   const init = { headers: {}, ...opts };
@@ -57,13 +58,8 @@ function prefersReducedMotion() {
   catch { return false; }
 }
 
-function aiShimmerHtml(label = "Generating…") {
-  return `<div class="ai-shimmer" role="status" aria-label="${esc(label)}">
-    <span class="ai-shimmer-bar"></span>
-    <span class="ai-shimmer-bar"></span>
-    <span class="ai-shimmer-bar" style="width:56%"></span>
-    <span class="ai-shimmer-label">${esc(label)}</span>
-  </div>`;
+function aiShimmerHtml(label = "Working…") {
+  return `<div class="ai-shimmer" role="status" aria-label="${esc(label)}">${spinner}<span class="ai-shimmer-label ask-progress">${esc(label)}</span></div>`;
 }
 
 function unwrapAiRevealWords(container) {
@@ -209,7 +205,7 @@ function toast(msg, kind = "info", ms = 4200) {
 function modal(title, bodyHtml, { wide = false, actions = "", footer = "" } = {}) {
   const back = document.createElement("div");
   back.className = "modal-back";
-  back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" style="${wide ? "width:min(1180px,100%)" : ""}">
+  back.innerHTML = `<div class="modal" role="dialog" aria-modal="true" style="${wide ? "width:min(1160px,100%)" : ""}">
       <div class="card-head"><h2>${title}</h2><div class="row">${actions}<button class="btn ghost sm" data-close id="modal-close">✕</button></div></div>
       <div class="modal-body">${bodyHtml}</div>${footer ? `<div class="modal-foot">${footer}</div>` : ""}</div>`;
   const close = () => back.remove();
@@ -291,7 +287,6 @@ const onlyIns = (html) => html.replace(/<del>.*?<\/del>/g, "");
 
 const icons = {
   doc: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>',
-  spark: '<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l1.9 5.6L19.5 9.5 13.9 11.4 12 17l-1.9-5.6L4.5 9.5l5.6-1.9zM19 15l.9 2.6 2.6.9-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z"/></svg>',
   phone: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>',
   pc: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
   shield: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>',
@@ -317,7 +312,7 @@ async function refreshHealth() {
       status.classList.toggle("attention", !ready && online);
       status.classList.toggle("offline", !online);
       if (text) text.textContent = ready ? "On-device AI ready" : online ? "Local AI · model needed" : "Local AI offline · check";
-      status.title = h.ai.message || "Check Local AI in Settings.";
+      status.title = h.ai.message || "Check Local AI.";
     }
     const provider = `${h.provider_label || "Workspace"} · ${h.documents} file${h.documents === 1 ? "" : "s"}`;
     const providerEl = $("#provider-text");
@@ -327,8 +322,6 @@ async function refreshHealth() {
       providerBtn.title = h.workspace || h.root || provider;
       providerBtn.dataset.path = h.workspace || h.root || "";
     }
-    const stats = $("#index-stats");
-    if (stats) stats.textContent = `${h.documents} file${h.documents === 1 ? "" : "s"} · ${h.chunks} passages`;
     const badge = $("#conflict-badge");
     if (badge) {
       badge.classList.toggle("hidden", !h.open_conflicts);
@@ -341,19 +334,19 @@ function applyTheme(t, { persist = false } = {}) {
   const theme = t === "light" ? "light" : "dark";
   document.documentElement.dataset.theme = theme;
   if (persist) {
-    try { localStorage.setItem("elevate-theme", theme); } catch { /* private mode */ }
+    try { localStorage.setItem("workspace-theme", theme); } catch { /* private mode */ }
   }
 }
 
 function storedTheme() {
-  try { return localStorage.getItem("elevate-theme") || ""; } catch { return ""; }
+  try { return localStorage.getItem("workspace-theme") || ""; } catch { return ""; }
 }
 
 /* Sidebar: 220px expanded on desktop, compact labelled rail on narrow screens. */
 const appShell = $("#app");
 let sidebarExpanded = (() => {
   try {
-    const saved = localStorage.getItem("elevate-sidebar-expanded");
+    const saved = localStorage.getItem("workspace-sidebar-expanded");
     if (saved !== null) return saved === "1";
   } catch { /* private mode */ }
   return window.innerWidth > 900;
@@ -372,17 +365,17 @@ function applySidebar() {
 }
 $("#nav-collapse")?.addEventListener("click", () => {
   sidebarExpanded = !sidebarExpanded;
-  try { localStorage.setItem("elevate-sidebar-expanded", sidebarExpanded ? "1" : "0"); } catch { /* private mode */ }
+  try { localStorage.setItem("workspace-sidebar-expanded", sidebarExpanded ? "1" : "0"); } catch { /* private mode */ }
   applySidebar();
 });
-$("#provider-pill")?.addEventListener("click", () => go("settings?tab=workspace"));
+$("#provider-pill")?.addEventListener("click", () => go("settings?tab=conflicts"));
 $("#ai-status")?.addEventListener("click", async () => {
   await refreshHealth();
   const ai = state.health?.ai;
   if (!ai) return;
   if (ai.online && ai.model_installed) toast("On-device AI is ready.", "ok");
-  else if (ai.online) { toast("Local AI is running. Choose a model in Settings.", "warn"); go("settings?tab=local-ai"); }
-  else { toast("Local AI is not running. You can start it in Settings.", "warn"); go("settings?tab=local-ai"); }
+  else if (ai.online) { toast("Local AI is running. Choose a model in Local AI.", "warn"); go("settings?tab=local-ai"); }
+  else { toast("Local AI is not running. You can start it in Local AI.", "warn"); go("settings?tab=local-ai"); }
 });
 applySidebar();
 window.addEventListener("resize", () => {
@@ -402,15 +395,16 @@ function route() {
   const name = parts[0] || "readiness";
   const id = parts.slice(1).join("/");
   const params = new URLSearchParams(qs || "");
-  const navName = { doc: "files", ask: "files", search: "files", home: "readiness", conflict: "settings", review: "readiness" }[name] || (["conflicts", "vault", "audit"].includes(name) ? "settings" : name);
-  $$(".nav-item").forEach((n) => n.classList.toggle("active", n.dataset.route === navName));
+  const navName = { doc: "files", search: "files", ask: "ask", home: "readiness", conflict: "sync", conflicts: "sync", vault: "sync", audit: "sync", review: "readiness" }[name]
+    || (name === "settings" ? (params.get("tab") === "local-ai" ? "local-ai" : "sync") : name);
+  $$(".nav-item").forEach((n) => n.classList.toggle("active", (n.dataset.nav || n.dataset.route) === navName));
   const fn = routes[name] || routes.readiness;
   main.scrollTop = 0;
   fn(id, params);
 }
 const go = (h) => { if (location.hash === `#${h}`) route(); else location.hash = h; };
 
-/* ============================================================ home → Jobs */
+/* ============================================================ home → Readiness */
 routes.home = async () => { go("readiness"); };
 
 async function openInOffice(id) {
@@ -445,7 +439,7 @@ const RW = {
   devFilter: "must", explanations: {}, plan: null, planError: "", printAfterSummary: false,
   explainController: null, explainPending: new Set(), planController: null, planSeq: 0,
   timers: new Map(), chains: new Map(), jobsTab: "active",
-  readinessIndex: 0, readinessJump: false, noteOpen: new Set(), explainOpen: new Set(),
+  readinessIndex: 0, readinessJump: false, noteOpen: new Map(), explainOpen: new Set(),
   devOpen: new Set(),
 };
 
@@ -474,6 +468,14 @@ const rwMin = (q) => q.minimum_scores?.[rwStage()] ?? null;
 const rwQuestions = () => RW.schema?.readiness_questions || [];
 const rwDevelopment = () => RW.schema?.development_questions || [];
 function rwResp(qid) { return (RW.data.readiness_responses[qid] ||= { score: null, notes: "" }); }
+function rwNoteHasText(qid) { return Boolean(String(rwResp(qid).notes || "").trim()); }
+// Map values are explicit user choices: true = open, false = hidden.
+// A missing entry falls back to auto-expanding saved notes only.
+function rwNoteVisible(qid) {
+  const explicit = RW.noteOpen.get(qid);
+  if (explicit === true || explicit === false) return explicit;
+  return rwNoteHasText(qid);
+}
 function rwDev(qid) { return (RW.data.development_responses[qid] ||= { status: "not_started", response_text: "", owner: "" }); }
 function rwQuestion(qid) { return rwQuestions().find((q) => q.id === qid); }
 function rwAnswered() { return rwQuestions().filter((q) => rwResp(q.id).score != null).length; }
@@ -593,7 +595,7 @@ function rwJobsRow(a, completed) {
         <h3>${esc(a.client_name || "Untitled client")}</h3>
         ${rwJobsStatusPill(a, completed)}
       </div>
-      <div class="job-project">${esc(a.project_name || "Untitled job")}</div>
+      <div class="job-project">${esc(a.project_name || "Untitled project")}</div>
       <div class="job-meta">
         <span>${esc(a.stage_label)}</span>
         <span class="job-sep" aria-hidden="true">·</span>
@@ -612,7 +614,7 @@ function rwJobsRow(a, completed) {
         ? `<button class="btn sm" data-view-review>View Review</button>`
         : `<button class="btn sm" data-resume>Resume</button>`}
       <details class="overflow">
-        <summary class="icon-btn" aria-label="More actions for ${esc(a.client_name || "this job")}" title="More actions">
+        <summary class="icon-btn" aria-label="More actions for ${esc(a.client_name || "this assessment")}" title="More actions">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>
         </summary>
         <div class="overflow-menu" role="menu">
@@ -637,7 +639,7 @@ async function rwDashboard(params) {
   try { list = await api("/api/readiness"); }
   catch (e) {
     main.innerHTML = `<div class="view"><div class="card empty">
-      <h2>Could not load jobs</h2><p>${esc(e.message)}</p>
+      <h2>Could not load assessments</h2><p>${esc(e.message)}</p>
       <button class="btn" onclick="location.reload()">Try again</button></div></div>`;
     return;
   }
@@ -651,12 +653,12 @@ async function rwDashboard(params) {
     ? `<div class="empty-state">
         <span class="empty-icon" aria-hidden="true">${icons.open}</span>
         <h2>No completed reviews yet</h2>
-        <p>When a client submits their review, the job moves here with their name, timestamp and comments.</p>
-        <button class="btn" data-open-active>See active jobs</button>
+        <p>When a client submits their review, the assessment moves here with their name, timestamp and comments.</p>
+        <button class="btn" data-open-active>See active assessments</button>
       </div>`
     : `<div class="empty-state">
         <span class="empty-icon" aria-hidden="true">${icons.doc}</span>
-        <h2>No active jobs</h2>
+        <h2>No active assessments</h2>
         <p>Start with a client, use case and target stage. Then share a calm, plain-English review page.</p>
         ${list.length ? `<button class="btn" data-new-assessment>New Assessment</button>` : `<button class="btn primary" data-new-assessment>+ New Assessment</button>`}
       </div>`;
@@ -664,14 +666,14 @@ async function rwDashboard(params) {
   main.innerHTML = `<div class="view jobs-view">
     <header class="page-head">
       <div>
-        <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> Jobs</div>
-        <h1>Jobs</h1>
-        <p>Run readiness conversations, share a client review link, and keep every comment attached to its item.</p>
+        <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> Readiness</div>
+        <h1>Readiness</h1>
+        <p>Run the Client AI Readiness assessment, share a client review link, and keep every comment attached to its item.</p>
       </div>
       ${headerCta}
     </header>
     <div class="jobs-toolbar">
-      <div class="segmented" role="tablist" aria-label="Job status">
+      <div class="segmented" role="tablist" aria-label="Assessment status">
         <button class="seg-btn ${tab === "active" ? "active" : ""}" data-jobs-tab="active" role="tab" aria-selected="${tab === "active"}">
           Active <span class="seg-count">${activeJobs.length}</span>
         </button>
@@ -679,9 +681,9 @@ async function rwDashboard(params) {
           Completed <span class="seg-count">${completedJobs.length}</span>
         </button>
       </div>
-      <span class="jobs-note">${list.length} saved job${list.length === 1 ? "" : "s"} on this PC</span>
+      <span class="jobs-note">${list.length} saved assessment${list.length === 1 ? "" : "s"} on this PC</span>
     </div>
-    <section class="job-list" aria-label="${tab === "completed" ? "Completed jobs" : "Active jobs"}">
+    <section class="job-list" aria-label="${tab === "completed" ? "Completed assessments" : "Active assessments"}">
       ${rows || empty}
     </section>
   </div>`;
@@ -802,7 +804,7 @@ function rwStageCards(selected) {
 function rwSetupFields(assessment = {}) {
   return `<div class="rw-field-grid">
       <div><label class="field" for="rw-client">Client / organisation *</label>
-        <input class="input" id="rw-client" name="client_name" required value="${esc(assessment.client_name || "")}" placeholder="e.g. SA Water"></div>
+        <input class="input" id="rw-client" name="client_name" required value="${esc(assessment.client_name || "")}" placeholder="e.g. Example Water"></div>
       <div><label class="field" for="rw-project">Use case / project *</label>
         <input class="input" id="rw-project" name="project_name" required value="${esc(assessment.project_name || "")}" placeholder="e.g. Berth scheduling assistant"></div>
       <div><label class="field" for="rw-consultant">Consultant</label>
@@ -886,9 +888,7 @@ async function rwAssessment(id, params) {
     RW.explanations = {};
     RW.plan = null;
     RW.planError = "";
-    RW.noteOpen = new Set(Object.entries(data.readiness_responses || {})
-      .filter(([, response]) => String(response?.notes || "").trim())
-      .map(([qid]) => qid));
+    RW.noteOpen = new Map();
     RW.explainOpen = new Set();
     RW.devOpen = new Set();
     RW.readinessJump = false;
@@ -923,12 +923,12 @@ function rwRenderShell() {
   const labels = rwStepMeta();
   main.innerHTML = `<div class="view rw-view">
     <div class="rw-print-only rw-print-head">
-      <div class="rw-print-brand">Elevate MC · AI Readiness Decision Register</div>
+      <div class="rw-print-brand">${esc(brandName())} · AI Readiness Decision Register</div>
       <h1>${esc(a.client_name || "Untitled client")}</h1>
       <p>${esc(a.project_name || "Untitled assessment")} · ${esc(a.stage_label || rwStageLabel())} · ${esc(fmtIso(new Date().toISOString()))}</p>
     </div>
     <div class="wizard-top no-print">
-      <div class="breadcrumb"><a href="#readiness">Jobs</a> <span aria-hidden="true">/</span> <span>Assessment</span></div>
+      <div class="breadcrumb"><a href="#readiness">Readiness</a> <span aria-hidden="true">/</span> <span>Assessment</span></div>
       <div class="wizard-heading-row">
         <div class="wizard-title">
           <h1>${esc(a.client_name || "Untitled client")}</h1>
@@ -1045,7 +1045,7 @@ function rwExplainHtml(qid) {
   const ex = RW.explanations[qid];
   if (!ex) return "";
   return `<div class="rw-explain">
-    <div class="rw-explain-head" data-no-reveal><b>${icons.spark} In plain English</b>
+    <div class="rw-explain-head" data-no-reveal><b>In plain English</b>
       <button type="button" class="btn sm ghost" data-close-explain="${esc(qid)}" aria-label="Hide explanation">✕</button></div>
     <p>${rwText(ex.explanation)}</p>
     <div class="rw-example"><b data-no-reveal>Practical example</b><span>${rwText(ex.example)}</span></div>
@@ -1104,7 +1104,9 @@ function rwRenderReadiness(body) {
   const score = rec.score;
   const minimum = rwMin(q);
   const priority = q.pre_pilot_priority || "Low";
-  const noteOpen = RW.noteOpen.has(q.id);
+  const noteOpen = rwNoteVisible(q.id);
+  const hasNote = Boolean(String(rec.notes || "").trim());
+  const noteLabel = noteOpen ? "Hide note" : hasNote ? "Show note" : "+ Add note";
   const isLast = index === total - 1;
   const targetHint = minimum == null
     ? `No ${esc(rwStageLabel())} minimum`
@@ -1149,15 +1151,15 @@ function rwRenderReadiness(body) {
         }).join("")}
       </div>
       <div class="focus-utility no-print">
-        <button type="button" class="quiet-action" data-explain="${esc(q.id)}">${icons.spark} Explain with AI</button>
-        <button type="button" class="quiet-action" data-note-toggle="${esc(q.id)}" aria-expanded="${noteOpen}">${noteOpen ? "− Hide note" : "+ Add note"}</button>
+        <button type="button" class="quiet-action" data-explain="${esc(q.id)}">Explain with AI</button>
+        <button type="button" class="quiet-action" data-note-toggle="${esc(q.id)}" aria-expanded="${noteOpen}" aria-controls="rw-note-${esc(q.id)}">${noteLabel}</button>
       </div>
       <div class="rw-explain-wrap">${RW.explanations[q.id] ? rwExplainHtml(q.id) : ""}</div>
-      ${noteOpen ? `<div class="focus-note">
+      <div class="focus-note" id="rw-note-${esc(q.id)}" data-note-panel="${esc(q.id)}"${noteOpen ? "" : " hidden"}>
         <label class="field" for="rw-notes-${esc(q.id)}">Consultant note</label>
         <textarea class="textarea" id="rw-notes-${esc(q.id)}" rows="3" data-notes="${esc(q.id)}" placeholder="Evidence, caveats or follow-up actions…">${esc(rec.notes)}</textarea>
         <span class="focus-note-hint">Saved automatically. Only you can see this note.</span>
-      </div>` : ""}
+      </div>
     </section>
 
     <div class="focus-nav no-print">
@@ -1187,6 +1189,9 @@ function rwBindReadinessEvents() {
   root.querySelector(".focus-jump")?.addEventListener("toggle", (event) => {
     RW.readinessJump = event.currentTarget.open;
   });
+  // Delegated root listeners persist across innerHTML refreshes; bind once.
+  if (root.dataset.rwBound === "1") return;
+  root.dataset.rwBound = "1";
   root.addEventListener("click", (e) => {
     const option = e.target.closest("[data-score]");
     if (option) {
@@ -1203,12 +1208,22 @@ function rwBindReadinessEvents() {
     const noteToggle = e.target.closest("[data-note-toggle]");
     if (noteToggle) {
       const qid = noteToggle.dataset.noteToggle;
-      if (RW.noteOpen.has(qid)) RW.noteOpen.delete(qid);
-      else RW.noteOpen.add(qid);
-      const body = $("#rw-body");
-      if (body) rwRenderReadiness(body);
-      const textarea = document.getElementById(`rw-notes-${qid}`);
-      if (textarea) textarea.focus();
+      const nextOpen = !rwNoteVisible(qid);
+      RW.noteOpen.set(qid, nextOpen);
+      const card = noteToggle.closest(".focus-card") || document.getElementById(`rwq-${qid}`);
+      const panel = card ? $(".focus-note", card) : null;
+      const textarea = panel ? $("textarea[data-notes]", panel) : null;
+      if (panel) panel.hidden = !nextOpen;
+      noteToggle.setAttribute("aria-expanded", String(nextOpen));
+      noteToggle.textContent = nextOpen ? "Hide note" : rwNoteHasText(qid) ? "Show note" : "+ Add note";
+      if (nextOpen) {
+        textarea?.focus();
+      } else {
+        // Flush pending edits without re-rendering, so the click that hid
+        // the panel is never lost to a blur/change redraw.
+        rwFlush(`rnotes:${RW.id}:${qid}`);
+        if (textarea && document.activeElement === textarea) textarea.blur();
+      }
       return;
     }
     const explain = e.target.closest("[data-explain]");
@@ -1773,7 +1788,7 @@ function rwDrawSummary(body, summary) {
         <button class="btn primary" id="rw-open-client">${icons.open} Open Client Page</button>
         <a class="btn" data-rw-export href="/api/readiness/${RW.id}/export/xlsx" download>${icons.dl} Export Excel</a>
         <button class="btn" id="rw-print-bottom" type="button">Print PDF</button>
-        <button class="btn" id="rw-plan-btn" type="button" data-busy="Drafting locally…" ${noActions ? "disabled" : ""}>${icons.spark} Draft Action Plan</button>
+        <button class="btn" id="rw-plan-btn" type="button" data-busy="Drafting locally…" ${noActions ? "disabled" : ""}>Draft Action Plan</button>
         <span class="spacer"></span>
         ${a.client_review_status === "completed" ? `<button class="btn" id="rw-view-client-review" type="button">View client comments</button>` : ""}
       </div>
@@ -1839,7 +1854,7 @@ function rwDrawSummary(body, summary) {
       </section>
 
       <footer class="summary-foot no-print">
-        <a class="quiet-action" href="#readiness">← Back to Jobs</a>
+        <a class="quiet-action" href="#readiness">← Back to Readiness</a>
         <span class="save-state" id="rw-save"><i></i>All changes saved</span>
         <span class="spacer"></span>
         ${summary.assessment_status === "complete"
@@ -1915,7 +1930,7 @@ async function rwDraftPlan(btn) {
       if (e && e.name === "AbortError") return;
       if (RW.id !== id || RW.planSeq !== planSeq) return;
       RW.planError = e.status === 503
-        ? "Local AI is offline. Start it in Settings, or use the prioritised list above and try again later."
+        ? "Local AI is offline. Start it in Local AI, or use the prioritised list above and try again later."
         : e.message;
       RW.plan = null;
       const target = $("#rw-plan-out");
@@ -1951,7 +1966,7 @@ async function rwClientReviewView(id) {
     data = await api(`/api/readiness/${id}/client-review`);
   } catch (e) {
     main.innerHTML = `<div class="view"><div class="card empty"><h2>Client review not found</h2>
-      <p class="muted">${esc(e.message)}</p><a class="btn" href="#readiness?tab=completed">Back to Jobs</a></div></div>`;
+      <p class="muted">${esc(e.message)}</p><a class="btn" href="#readiness?tab=completed">Back to Readiness</a></div></div>`;
     return;
   }
   const a = data.assessment;
@@ -1968,17 +1983,17 @@ async function rwClientReviewView(id) {
   let showAll = false;
 
   main.innerHTML = `<div class="view rw-view rw-review-view">
-    <div class="rw-crumb no-print"><a href="#readiness?tab=completed">← Back to Jobs</a></div>
+    <div class="rw-crumb no-print"><a href="#readiness?tab=completed">← Back to Readiness</a></div>
     <div class="rw-review-head">
       <div style="min-width:0">
         <span class="rw-eyebrow">Client review &amp; comments</span>
         <h1>${esc(a.client_name || "Untitled client")}</h1>
-        <p class="rw-title-meta">${esc(a.project_name || "Untitled job")} · <span class="tag">${esc(a.stage_label)}</span>
+        <p class="rw-title-meta">${esc(a.project_name || "Untitled project")} · <span class="tag">${esc(a.stage_label)}</span>
           <span class="tag ${a.client_review_status === "completed" ? "ok" : "warn"}">${esc(rwReviewLabel(a.client_review_status))}</span></p>
       </div>
       <div class="row wrap rw-review-head-actions no-print">
-        <button class="btn" id="rw-review-back">Back to Jobs</button>
-        <button class="btn primary" id="rw-review-reopen">Reopen / Edit Job</button>
+        <button class="btn" id="rw-review-back">Back to Readiness</button>
+        <button class="btn primary" id="rw-review-reopen">Reopen / Edit assessment</button>
       </div>
     </div>
     <div class="rw-review-overview">
@@ -2090,22 +2105,22 @@ routes.ask = async (_, params) => {
   main.innerHTML = `<div class="view ask-view">
     <header class="page-head">
       <div>
-        <div class="breadcrumb"><a href="#files">Documents</a> <span aria-hidden="true">/</span> Ask AI</div>
-        <h1>Ask AI</h1>
-        <p>Answers come only from your files, with citations. Everything is processed on this PC.</p>
+        <div class="breadcrumb"><a href="#files">Documents</a> <span aria-hidden="true">/</span> Ask</div>
+        <h1>Ask</h1>
+        <p>Answers come only from your indexed documents, with citations. Everything runs on this PC.</p>
       </div>
       <label class="ask-scope"><span>Search scope</span>
         <select class="select" id="ask-scope"><option value="">All documents</option>${docs.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("")}</select>
       </label>
     </header>
     <div class="ask-shell">
-      <div class="chat" id="chat" aria-live="polite"></div>
+      <div class="ask-thread" id="chat" aria-live="polite"></div>
       <div class="ask-composer">
         <form class="ask-box" id="ask-form">
           <textarea id="ask-q" rows="2" placeholder="Ask a question about your documents…" aria-label="Ask a question about your documents"></textarea>
-          <button class="btn primary" id="ask-send">${icons.spark} Ask</button>
+          <button class="btn primary" id="ask-send">Ask</button>
         </form>
-        <div class="suggest">${["What is the fixed fee for the SA Water program?", "Which AI use cases are Ready to Scale?", "What does our policy say about PROTECTED data?", "When is D2 due for the City of Adelaide?"].map((s) => `<button type="button">${esc(s)}</button>`).join("")}</div>
+        <div class="suggest">${["What is the fixed fee for the Example Water program?", "Which AI use cases are Ready to Scale?", "What does our policy say about PROTECTED data?", "When is D2 due for the Example City Council?"].map((s) => `<button type="button">${esc(s)}</button>`).join("")}</div>
       </div>
     </div>
   </div>`;
@@ -2129,10 +2144,10 @@ async function askQuestion(q, docId, chat) {
   const controller = trackAiController(makeAiAbortController());
   activeAskController = controller;
   const mySeq = ++askSeq;
-  const qHtml = `<div class="bubble q">${esc(q)}</div>`;
+  const qHtml = `<div class="ask-entry"><span class="ask-q-label">Question</span><p class="ask-q-text">${esc(q)}</p></div>`;
   chat.insertAdjacentHTML("beforeend", qHtml); chatLog.push(qHtml);
   const pending = document.createElement("div");
-  pending.className = "bubble a"; pending.innerHTML = aiShimmerHtml();
+  pending.className = "ask-entry ask-answer"; pending.innerHTML = aiShimmerHtml("Searching indexed documents...");
   chat.appendChild(pending); chat.scrollTop = chat.scrollHeight;
   const body = { question: q, doc_id: docId ? Number(docId) : null };
   let logPushed = false;
@@ -2146,7 +2161,7 @@ async function askQuestion(q, docId, chat) {
     const r = await api("/api/ask", { method: "POST", body, signal: controller.signal });
     if (mySeq !== askSeq) {
       // Superseded while generating: keep the finished answer on its own
-      // bubble (unrevealed) and leave the newer question untouched.
+      // entry (unrevealed) and leave the newer question untouched.
       pending.innerHTML = renderAnswer(r);
       fadeCitations();
       pushLog();
@@ -2185,39 +2200,36 @@ function renderAnswer(r) {
     head = `<div class="answer">${txt}</div>${cited.size ? `<div class="row ai-citations" style="margin-top:8px">${[...cited].map((n) => `<span class="cite" data-n="${n}">${n}</span>`).join("")}<span class="muted small">confidence: ${esc(r.confidence || "–")}</span></div>` : ""}`;
   } else if (r.error) {
     head = `<div class="row" style="align-items:flex-start"><span class="tag warn">Local AI offline</span><span class="muted small">${esc(r.error)}</span></div><p style="margin:8px 0 0">Here are the most relevant passages found by local search:</p>`;
+  } else if (!r.ai && !(r.sources || []).length) {
+    head = `<div class="ask-empty"><h2>Nothing relevant found.</h2><p>No passages in the indexed documents match that question. Try different words, or check the indexed folders.</p><a class="btn" href="#files">Check indexed documents</a></div>`;
   } else head = `<div class="answer">${esc(r.answer)}</div>`;
-  const src = (r.sources || []).map((s, i) => `<div class="source ${cited.has(i + 1) ? "cited" : ""}" data-doc="${s.doc_id}" data-loc="${esc(s.locator)}" data-src="${i + 1}">
-      <div class="row"><span class="cite">${i + 1}</span><b>${esc(s.name)}</b><span class="tag">${esc(s.label || s.locator)}</span></div>
+  const src = (r.sources || []).map((s, i) => `<div class="source ${cited.has(i + 1) ? "cited" : ""}" data-doc="${s.doc_id}" data-loc="${esc(s.locator)}" data-src="${i + 1}" tabindex="0" role="button" aria-label="Open source ${esc(s.name)}">
+      <div class="row"><span class="cite">${i + 1}</span><b class="source-name">${esc(s.name)}</b><span class="muted small">${esc(s.label || s.locator)}</span></div>
       <div class="muted small" style="margin-top:4px">${highlight(s.snippet || s.content.slice(0, 200))}</div></div>`).join("");
-  return head + (src ? `<div class="sources ai-citations">${src}</div>` : "");
+  return head + (src ? `<div class="sources ai-citations"><div class="sources-label">Sources</div>${src}</div>` : "");
 }
 
 function bindCitations(root) {
+  root.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const s = e.target.closest?.(".source");
+    if (s) { e.preventDefault(); go(`doc/${s.dataset.doc}?loc=${encodeURIComponent(s.dataset.loc)}`); }
+  });
   root.addEventListener("click", (e) => {
     const s = e.target.closest(".source");
     if (s) { go(`doc/${s.dataset.doc}?loc=${encodeURIComponent(s.dataset.loc)}`); return; }
     const c = e.target.closest(".cite[data-n]");
-    if (c) { const t = c.closest(".bubble")?.querySelector(`.source[data-src="${c.dataset.n}"]`); t?.scrollIntoView({ behavior: "smooth", block: "center" }); t?.animate([{ outline: "2px solid var(--brand)" }, { outline: "2px solid transparent" }], 1400); }
+    if (c) { const t = c.closest(".ask-entry")?.querySelector(`.source[data-src="${c.dataset.n}"]`); t?.scrollIntoView({ behavior: "smooth", block: "center" }); t?.animate([{ outline: "2px solid var(--accent-primary)" }, { outline: "2px solid transparent" }], 1400); }
   });
 }
 
 /* ============================================================ files */
-routes.files = async (_, params) => {
-  params = params || new URLSearchParams();
-  const q = (params.get("q") || "").trim();
-  const requestedExt = (params.get("ext") || "all").toLowerCase();
-  const ext = SEARCH_TYPES.some(([value]) => value === requestedExt) ? requestedExt : "all";
-  const docs = await api("/api/documents");
-  const filteredDocs = ext === "all" ? docs : docs.filter((doc) => doc.ext.slice(1) === ext);
-  let results = null;
-  let elapsed = 0;
-  if (q) {
-    const t0 = performance.now();
-    results = await api(`/api/search?q=${encodeURIComponent(q)}&ext=${encodeURIComponent(ext)}`);
-    elapsed = Math.round(performance.now() - t0);
-  }
-  const resultHtml = (results || []).map((r) => `
-    <button type="button" class="search-result" data-id="${r.doc_id}" data-loc="${esc(r.locator)}">
+/* Documents: browsable list with in-place preview pane (DESIGN.md §3.1).
+   Typing filters live after a 150ms debounce without re-rendering the search
+   box; clicking a row sets ?doc= in the hash and opens the preview beside the
+   list — the full document view is only reached via "Open full document". */
+function filesResultRow(r, selectedId) {
+  return `<button type="button" class="search-result ${Number(selectedId) === r.doc_id ? "selected" : ""}" data-id="${r.doc_id}" data-loc="${esc(r.locator)}">
       ${fileIcon(r.ext.slice(1))}
       <span class="search-result-copy">
         <span class="search-result-title"><b>${esc(r.name)}</b><span class="result-locator">${esc(r.label || r.locator)}</span></span>
@@ -2225,16 +2237,111 @@ routes.files = async (_, params) => {
         <span class="result-path">${esc(r.rel_path)}</span>
       </span>
       <span class="row-arrow" aria-hidden="true">→</span>
-    </button>`).join("");
-  const docHtml = filteredDocs.map((d) => `
-    <div class="doc-row" data-id="${d.id}">
+    </button>`;
+}
+function filesDocRow(d, selectedId) {
+  return `<div class="doc-row ${Number(selectedId) === d.id ? "selected" : ""}" data-id="${d.id}" tabindex="0" role="button" aria-label="Preview ${esc(d.name)}">
       ${fileIcon(d.ext.slice(1))}
       <div class="doc-row-copy"><b>${esc(d.name)}</b><span>${esc(folderOf(d.rel_path))} · ${fmtSize(d.size)} · modified ${ago(d.mtime)}</span></div>
       <span class="doc-type">${esc(d.ext.slice(1).toUpperCase())}</span>
       <button type="button" class="quiet-action" data-office>${icons.open} ${esc(openLabel(d.ext))}</button>
       <span class="row-arrow" aria-hidden="true">→</span>
-    </div>`).join("");
-
+    </div>`;
+}
+function filesEmptyHtml(kind, q) {
+  if (kind === "no-match") return `<div class="empty-state compact">
+      <span class="empty-icon" aria-hidden="true">${icons.doc}</span>
+      <h2>No matches for “${esc(q)}”</h2>
+      <p>Try a shorter phrase, or ask a question instead.</p>
+      <button class="btn" type="button" id="empty-ask">Ask</button>
+    </div>`;
+  return `<div class="empty-state compact">
+      <span class="empty-icon" aria-hidden="true">${icons.doc}</span>
+      <h2>No documents yet</h2>
+      <p>Add Word, Excel or PDF files to your workspace folder, then re-index.</p>
+      <button class="btn" type="button" id="empty-reindex">Re-index now</button>
+    </div>`;
+}
+function filesHash(q, extValue, docId, loc) {
+  const p = new URLSearchParams();
+  if (q) p.set("q", q);
+  if (extValue && extValue !== "all") p.set("ext", extValue);
+  if (docId) p.set("doc", docId);
+  if (loc) p.set("loc", loc);
+  const qs = p.toString();
+  return `files${qs ? `?${qs}` : ""}`;
+}
+function bindFilesRows(root, q, extValue, previewId, loc) {
+  $$(".search-result", root).forEach((row) => row.onclick = () => go(filesHash(q, extValue, row.dataset.id, row.dataset.loc)));
+  $$(".doc-row", root).forEach((row) => {
+    row.onclick = (e) => {
+      if (e.target.closest("[data-office]")) return;
+      go(filesHash(q, extValue, row.dataset.id));
+    };
+    row.onkeydown = (e) => {
+      if (e.target !== row) return;
+      if (e.key === "Enter" || e.key === " ") { e.preventDefault(); go(filesHash(q, extValue, row.dataset.id)); }
+    };
+    const office = $("[data-office]", row);
+    if (office) office.onclick = (e) => { e.stopPropagation(); openInOffice(row.dataset.id); };
+  });
+  const emptyAsk = $("#empty-ask", root);
+  if (emptyAsk) emptyAsk.onclick = () => go(`ask?q=${encodeURIComponent(q)}`);
+  const emptyReindex = $("#empty-reindex", root);
+  if (emptyReindex) emptyReindex.onclick = (e) => reindexFiles(e.currentTarget, q, extValue, previewId, loc);
+}
+async function reindexFiles(btn, q, extValue, previewId, loc) {
+  await busy(btn, async () => {
+    await api("/api/reindex", { method: "POST" });
+    await refreshHealth();
+    toast("Index rebuilt", "ok");
+    const box = $("#files-results");
+    if (box) await renderFilesResults(box, $("#files-meta"), q || "", extValue || "all", previewId || null, loc || "");
+  });
+}
+async function renderFilesResults(box, meta, q, extValue, previewId, loc) {
+  let html = "", metaText = "";
+  if (q) {
+    const results = await api(`/api/search?q=${encodeURIComponent(q)}&ext=${encodeURIComponent(extValue)}`);
+    metaText = `${results.length} result${results.length === 1 ? "" : "s"}`;
+    html = results.length ? results.map((r) => filesResultRow(r, previewId)).join("") : filesEmptyHtml("no-match", q);
+  } else {
+    const docs = await api("/api/documents");
+    const filtered = extValue === "all" ? docs : docs.filter((d) => d.ext.slice(1) === extValue);
+    metaText = `${filtered.length} file${filtered.length === 1 ? "" : "s"} in this workspace`;
+    html = filtered.length ? filtered.map((d) => filesDocRow(d, previewId)).join("") : filesEmptyHtml("no-docs", q);
+  }
+  box.innerHTML = html;
+  if (meta) meta.textContent = metaText;
+  bindFilesRows(box, q, extValue, previewId, loc);
+}
+let filesEscBound = false;
+function bindFilesPreviewEsc() {
+  if (filesEscBound) return;
+  filesEscBound = true;
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    // Modals and the quick-search dialog handle Esc themselves.
+    if (document.querySelector(".modal-back") || document.querySelector("dialog.quick-search[open]")) return;
+    const raw = location.hash.slice(1);
+    if (!raw.startsWith("files")) return;
+    const params = new URLSearchParams(raw.split("?")[1] || "");
+    if (!params.has("doc")) return;
+    params.delete("doc");
+    params.delete("loc");
+    const qs = params.toString();
+    go(qs ? `files?${qs}` : "files");
+    setTimeout(() => $("#doc-search-input")?.focus(), 0);
+  });
+}
+routes.files = async (_, params) => {
+  bindFilesPreviewEsc();
+  params = params || new URLSearchParams();
+  const q = (params.get("q") || "").trim();
+  const requestedExt = (params.get("ext") || "all").toLowerCase();
+  let ext = SEARCH_TYPES.some(([value]) => value === requestedExt) ? requestedExt : "all";
+  const previewId = params.get("doc") ? Number(params.get("doc")) : null;
+  const loc = params.get("loc") || "";
   main.innerHTML = `<div class="view docs-view">
     <header class="page-head">
       <div>
@@ -2244,71 +2351,86 @@ routes.files = async (_, params) => {
       </div>
       <button class="btn" id="reindex" type="button">${icons.restore} Re-index</button>
     </header>
-    <form class="doc-search" id="doc-search-form" role="search">
-      <span class="doc-search-icon" aria-hidden="true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-      </span>
-      <input class="input" id="doc-search-input" value="${esc(q)}" placeholder="Search for a client, a clause, a number…" autocomplete="off" aria-label="Search documents">
-      ${q ? `<button type="button" class="quiet-action" id="doc-clear">Clear</button>` : ""}
-      <button class="btn primary" type="submit">Search</button>
-      <button class="btn" type="button" id="doc-ask">${icons.spark} Ask AI</button>
-    </form>
-    <div class="docs-toolbar">
-      <div class="segmented" role="group" aria-label="Filter by file type">
-        ${SEARCH_TYPES.map(([value, label]) => `<button type="button" class="seg-btn ${ext === value ? "active" : ""}" data-ext="${value}" aria-pressed="${ext === value}">${esc(label)}</button>`).join("")}
+    <div class="docs-layout ${previewId ? "has-preview" : ""}">
+      <div style="min-width:0">
+        <form class="doc-search" id="doc-search-form" role="search">
+          <span class="doc-search-icon" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </span>
+          <input class="input" id="doc-search-input" value="${esc(q)}" placeholder="Search for a client, a clause, a number…" autocomplete="off" aria-label="Search documents">
+          <button type="button" class="quiet-action ${q ? "" : "hidden"}" id="doc-clear">Clear</button>
+          <button class="btn primary" type="submit">Search</button>
+          <button class="btn" type="button" id="doc-ask">Ask</button>
+        </form>
+        <div class="docs-toolbar">
+          <div class="segmented" role="group" aria-label="Filter by file type">
+            ${SEARCH_TYPES.map(([value, label]) => `<button type="button" class="seg-btn ${ext === value ? "active" : ""}" data-ext="${value}" aria-pressed="${ext === value}">${esc(label)}</button>`).join("")}
+          </div>
+          <span class="docs-meta" id="files-meta"></span>
+        </div>
+        <section class="docs-panel" id="files-results" aria-label="${q ? "Search results" : "Documents"}"></section>
       </div>
-      <span class="docs-meta">${q
-        ? `${results.length} result${results.length === 1 ? "" : "s"} in ${elapsed} ms`
-        : `${filteredDocs.length} file${filteredDocs.length === 1 ? "" : "s"} in this workspace`}</span>
+      <div id="files-preview" style="min-width:0">${previewId ? `<div class="doc-preview-pane"><div class="doc-preview-empty" style="padding:16px">${spinner} Loading preview…</div></div>` : ""}</div>
     </div>
-    <section class="docs-panel" aria-label="${q ? "Search results" : "Documents"}">
-      ${q
-        ? (resultHtml || `<div class="empty-state compact">
-            <span class="empty-icon" aria-hidden="true">${icons.doc}</span>
-            <h2>No matches for “${esc(q)}”</h2>
-            <p>Try a shorter phrase, or ask a question instead.</p>
-            <button class="btn" type="button" id="empty-ask">${icons.spark} Ask AI</button>
-          </div>`)
-        : (docHtml || `<div class="empty-state compact">
-            <span class="empty-icon" aria-hidden="true">${icons.doc}</span>
-            <h2>No documents yet</h2>
-            <p>Add Word, Excel or PDF files to your workspace folder, then re-index.</p>
-            <button class="btn" type="button" id="empty-reindex">Re-index now</button>
-          </div>`)}
-    </section>
   </div>`;
-
-  $("#doc-search-form").onsubmit = (e) => {
-    e.preventDefault();
-    go(searchHref($("#doc-search-input").value.trim(), ext));
+  const input = $("#doc-search-input");
+  const box = $("#files-results");
+  const meta = $("#files-meta");
+  await renderFilesResults(box, meta, q, ext, previewId, loc);
+  let debounce = null;
+  const applyLive = () => {
+    const value = input.value.trim();
+    history.replaceState(null, "", `#${filesHash(value, ext, previewId, loc)}`);
+    return renderFilesResults(box, meta, value, ext, previewId, loc);
   };
+  input.addEventListener("input", () => {
+    const clearBtn = $("#doc-clear");
+    if (clearBtn) clearBtn.classList.toggle("hidden", !input.value);
+    clearTimeout(debounce);
+    debounce = setTimeout(applyLive, 150);
+  });
+  $("#doc-search-form").onsubmit = (e) => { e.preventDefault(); clearTimeout(debounce); applyLive(); };
   $("#doc-ask").onclick = () => {
-    const question = $("#doc-search-input").value.trim();
+    const question = input.value.trim();
     go(question ? `ask?q=${encodeURIComponent(question)}` : "ask");
   };
-  const clear = $("#doc-clear");
-  if (clear) clear.onclick = () => go("files");
-  const emptyAsk = $("#empty-ask");
-  if (emptyAsk) emptyAsk.onclick = () => go(`ask?q=${encodeURIComponent(q)}`);
-  $$(".seg-btn[data-ext]", main).forEach((button) => button.onclick = () => go(searchHref(q, button.dataset.ext)));
-  $$(".search-result", main).forEach((row) => row.onclick = () => go(`doc/${row.dataset.id}?loc=${encodeURIComponent(row.dataset.loc)}`));
-  $$(".doc-row", main).forEach((row) => {
-    row.onclick = (e) => {
-      if (e.target.closest("[data-office]")) return;
-      go(`doc/${row.dataset.id}`);
-    };
-    const office = $("[data-office]", row);
-    if (office) office.onclick = (e) => { e.stopPropagation(); openInOffice(row.dataset.id); };
+  const clearBtn = $("#doc-clear");
+  if (clearBtn) clearBtn.onclick = () => { input.value = ""; clearBtn.classList.add("hidden"); clearTimeout(debounce); applyLive(); input.focus(); };
+  $$(".seg-btn[data-ext]", main).forEach((button) => button.onclick = () => {
+    ext = button.dataset.ext;
+    $$(".seg-btn[data-ext]", main).forEach((b) => {
+      const on = b === button;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-pressed", String(on));
+    });
+    clearTimeout(debounce);
+    applyLive();
   });
-  const reindex = (button) => busy(button, async () => {
-    await api("/api/reindex", { method: "POST" });
-    await refreshHealth();
-    toast("Index rebuilt", "ok");
-    routes.files(null, params);
-  });
-  $("#reindex").onclick = (e) => reindex(e.currentTarget);
-  const emptyReindex = $("#empty-reindex");
-  if (emptyReindex) emptyReindex.onclick = (e) => reindex(e.currentTarget);
+  $("#reindex").onclick = (e) => reindexFiles(e.currentTarget, input.value.trim(), ext, previewId, loc);
+  if (previewId) {
+    try {
+      const r = await api(`/api/docs/${previewId}`);
+      const d = r.doc, pext = d.ext.slice(1);
+      $("#files-preview").innerHTML = `<aside class="doc-preview-pane" aria-label="Document preview">
+        <div class="doc-preview-head"><div class="row">${fileIcon(pext)}<div style="min-width:0"><b>${esc(d.name)}</b><div class="muted small">${esc(folderOf(d.rel_path))} · ${fmtSize(d.size)} · modified ${ago(d.mtime)}</div></div></div></div>
+        <div class="doc-preview-body" id="doc-preview-body"></div>
+        <div class="row" style="padding:12px 16px;border-top:1px solid var(--border-hairline)"><button class="btn" id="preview-office" type="button">${icons.open} ${esc(openLabel(d.ext))}</button><span class="spacer"></span><a class="btn" href="#doc/${d.id}${loc ? `?loc=${encodeURIComponent(loc)}` : ""}">Open full document</a></div>
+      </aside>`;
+      const drawPreview = (sheetIdx = 0) => {
+        const pb = $("#doc-preview-body");
+        pb.innerHTML = renderContent(r.content, { interactive: false, sheetIdx });
+        $$(".sheet-tab", pb).forEach((t) => t.onclick = () => drawPreview(Number(t.dataset.sheet)));
+      };
+      drawPreview(0);
+      $("#preview-office").onclick = () => openInOffice(d.id);
+      if (loc) {
+        const el = $(`#doc-preview-body [data-loc="${CSS.escape(loc)}"]`);
+        if (el) el.scrollIntoView({ block: "center" });
+      }
+    } catch (e) {
+      $("#files-preview").innerHTML = `<div class="doc-preview-pane"><div class="doc-preview-empty" style="padding:16px">Could not load preview. ${esc(e.message)}</div></div>`;
+    }
+  }
 };
 
 /* ============================================================ document workspace */
@@ -2352,7 +2474,7 @@ routes.doc = async (id, params) => {
   Object.assign(ws, { doc: r.doc, sha: r.sha, content: r.content, cards: [], tab: params.get("tab") || (ws.doc?.id === r.doc.id ? ws.tab : "edit") });
   const d = r.doc, ext = d.ext.slice(1), editable = ext !== "pdf";
   if (!editable && ws.tab === "edit") ws.tab = "ask";
-  main.innerHTML = `<div class="view" style="max-width:1440px">
+  main.innerHTML = `<div class="view" style="max-width:1160px">
     <div class="doc-head">${fileIcon(ext)}<div class="meta"><h1>${esc(d.name)}</h1><div class="muted small">${esc(d.rel_path)} · ${fmtSize(d.size)} · modified ${ago(d.mtime)}</div></div>
       <span class="spacer"></span>
       <button class="btn" id="doc-office">${icons.open} ${esc(openLabel(d.ext))}</button>
@@ -2362,7 +2484,7 @@ routes.doc = async (id, params) => {
       <div class="card" style="overflow:hidden"><div id="doc-content" class="${ext === "xlsx" ? "" : "doc-body"}"></div></div>
       <aside class="side-panel">
         <div class="card card-pad"><div class="tabs" id="side-tabs">
-          ${editable ? `<button data-tab="edit">${icons.spark} AI Edit</button>` : ""}<button data-tab="ask">Ask</button><button data-tab="history">History</button></div>
+          ${editable ? `<button data-tab="edit">Edit</button>` : ""}<button data-tab="ask">Ask</button><button data-tab="history">History</button></div>
           <div id="side-body" style="margin-top:14px"></div></div>
       </aside></div></div>`;
   drawDocContent();
@@ -2390,7 +2512,7 @@ function focusLocator(loc) {
     if (idx >= 0 && idx !== ws.sheet) { ws.sheet = idx; drawDocContent(); }
     const row = Number((loc.split("!R")[1] || "").replace(/\D/g, ""));
     const tr = $$("table.sheet tbody tr").find((t) => Number(t.firstElementChild.textContent) === row);
-    if (tr) { tr.scrollIntoView({ block: "center" }); tr.animate([{ background: "#fff2b3" }, { background: "transparent" }], 1800); }
+    if (tr) { tr.scrollIntoView({ block: "center" }); tr.animate([{ background: "#EDF2F7" }, { background: "transparent" }], 1800); }
     return;
   }
   const el = $(`#doc-content [data-loc="${CSS.escape(loc)}"]`);
@@ -2413,13 +2535,13 @@ function drawSide() {
 
 function drawEditTab(body) {
   const xl = ws.doc.ext === ".xlsx";
-  const sugg = xl ? ["Change DR-002 Team Readiness to 3", "Update the Grants Portal Review status to On track", "Set Mei Lin Chen's December days to 18"]
-    : ["Increase the fixed fee to $198,000 and update the milestone wording", "Rewrite the executive summary to be more concise", "Add Port Pirie to the Phase 1 interview locations"];
+  const sugg = xl ? ["Change DR-002 Team Readiness to 3", "Update the Grants Portal Review status to On track", "Set Sam Rivera's December days to 18"]
+    : ["Increase the fixed fee to $198,000 and update the milestone wording", "Rewrite the executive summary to be more concise", "Add Northport to the Phase 1 interview locations"];
   body.innerHTML = `<label class="field" for="edit-instr">Describe the change</label>
-    <textarea class="textarea" id="edit-instr" placeholder="${xl ? "e.g. Update SA Water's Organisation Readiness to 4" : "e.g. Change the fee to $198,000"}"></textarea>
+    <textarea class="textarea" id="edit-instr" placeholder="${xl ? "e.g. Update Example Water's Organisation Readiness to 4" : "e.g. Change the fee to $198,000"}"></textarea>
     ${xl ? "" : `<p class="muted small" style="margin:6px 0 0">Edited paragraphs keep the paragraph's primary style; untouched paragraphs are left exactly as they are.</p>`}
     <div class="suggest">${sugg.map((s) => `<button type="button">${esc(s)}</button>`).join("")}</div>
-    <div class="row" style="margin-top:12px"><button class="btn accent" id="edit-propose" data-busy="Drafting with local AI…">${icons.spark} Propose edit</button>
+    <div class="row" style="margin-top:12px"><button class="btn accent" id="edit-propose" data-busy="Drafting with local AI…">Propose edit</button>
       <span class="muted small">or click any ${xl ? "cell" : "paragraph"} to edit manually</span></div>
     <div id="edit-cards" style="margin-top:16px"></div>`;
   $$(".suggest button", body).forEach((b) => b.onclick = () => { $("#edit-instr").value = b.textContent; });
@@ -2452,7 +2574,7 @@ function drawCards() {
   if (!box) return;
   if (!ws.cards.length) { box.innerHTML = ""; return; }
   const n = ws.cards.filter((c) => c.include && c.final !== c.before).length;
-  box.innerHTML = `${ws.summary && ws.cards.some((c) => c.source === "ai") ? `<div class="muted small" style="margin-bottom:10px"><b>AI summary:</b> ${esc(ws.summary)}</div>` : ""}
+  box.innerHTML = `${ws.summary && ws.cards.some((c) => c.source === "ai") ? `<div class="muted small" style="margin-bottom:10px"><b>Suggested changes:</b> ${esc(ws.summary)}</div>` : ""}
     <div class="row" style="margin-bottom:10px"><h3>Before vs. After</h3><span class="spacer"></span><button class="btn sm ghost" id="cards-clear">Discard all</button></div>
     ${ws.cards.map((c, i) => {
       const dh = wordDiff(c.before, c.final);
@@ -2498,7 +2620,7 @@ async function applyCards() {
 function drawAskTab(body) {
   body.innerHTML = `<form id="doc-ask-form"><label class="field" for="doc-ask-q">Ask about this document only</label>
     <textarea class="textarea" id="doc-ask-q" placeholder="e.g. What are the key risks?"></textarea>
-    <button class="btn accent" style="margin-top:10px" data-busy="Thinking locally…">${icons.spark} Ask</button></form><div id="doc-ask-out" style="margin-top:14px"></div>`;
+    <button class="btn accent" style="margin-top:10px" data-busy="Searching indexed documents...">Ask</button></form><div id="doc-ask-out" style="margin-top:14px"></div>`;
   bindCitations($("#doc-ask-out"));
   $("#doc-ask-form").onsubmit = (e) => {
     e.preventDefault();
@@ -2510,19 +2632,19 @@ function drawAskTab(body) {
     const mySeq = (drawAskTab._seq = (drawAskTab._seq || 0) + 1);
     const previousAnswer = out.querySelector(".answer");
     if (previousAnswer) cancelAiReveal(previousAnswer);
-    out.innerHTML = `<div class="bubble a" style="max-width:none">${aiShimmerHtml()}</div>`;
+    out.innerHTML = `<div class="ask-entry ask-answer">${aiShimmerHtml("Searching indexed documents...")}</div>`;
     busy(e.submitter || $("#doc-ask-form button"), async () => {
       try {
         const r = await api("/api/ask", { method: "POST", body: { question: q, doc_id: ws.doc.id }, signal: controller.signal });
         if (drawAskTab._seq !== mySeq) return;
-        out.innerHTML = `<div class="bubble a" style="max-width:none">${renderAnswer(r)}</div>`;
+        out.innerHTML = `<div class="ask-entry ask-answer">${renderAnswer(r)}</div>`;
         const answerEl = out.querySelector(".answer");
         if (r.ai && r.answer && answerEl) await revealWordsSmoothly(answerEl);
         out.querySelectorAll(".ai-citations").forEach((el) => el.classList.add("ai-fade-in"));
       } catch (err) {
         if (err && err.name === "AbortError") return;
         if (drawAskTab._seq !== mySeq) return;
-        out.innerHTML = `<div class="bubble a" style="max-width:none"><b>Could not answer.</b> ${esc(err.message)}</div>`;
+        out.innerHTML = `<div class="ask-entry ask-answer"><b>Could not answer.</b> ${esc(err.message)}</div>`;
       } finally {
         if (drawAskTab._controller === controller) drawAskTab._controller = null;
         untrackAiController(controller);
@@ -2563,7 +2685,7 @@ function versionRow(v, compact = false) {
   const permanent = ["pc_copy", "phone_copy", "base"].includes(v.kind);
   return `<div class="row" style="padding:10px 0;border-bottom:1px solid var(--border);align-items:flex-start">
     <div style="flex:1;min-width:0"><div class="row wrap"><span class="tag ${cls}">${v.kind === "pc_copy" ? icons.pc : v.kind === "phone_copy" ? icons.phone : ""} ${label}</span>
-      ${permanent ? '<span class="tag" title="Never deleted">📌 Permanent</span>' : ""}<span class="muted small">#${v.id}</span></div>
+      ${permanent ? '<span class="tag" title="Never deleted">Permanent</span>' : ""}<span class="muted small">#${v.id}</span></div>
       ${compact ? "" : `<div style="margin-top:4px"><b>${esc(v.rel_path.split("/").pop())}</b></div>`}
       <div class="muted small" style="margin-top:3px">${fmtIso(v.created_at)}${v.note ? ` · ${esc(v.note)}` : ""}</div></div>
     <div class="row" style="gap:4px"><button class="btn sm ghost" data-vprev="${v.id}" title="Preview">${icons.eye}</button>
@@ -2626,17 +2748,12 @@ function drawConflict() {
       <summary>Backup copies &amp; details</summary>
       <div class="conflict-backup-body">
         <div class="copies" style="margin-bottom:12px">
-          <div class="copy-card pc"><div class="ic">${icons.pc}</div><div style="flex:1"><b>PC Copy (vault #${versions.pc_version})</b> <span class="tag">📌 Permanent</span><div class="muted small">Untouched copy of the PC save</div></div>
+          <div class="copy-card pc"><div class="ic">${icons.pc}</div><div style="flex:1"><b>PC Copy (vault #${versions.pc_version})</b> <span class="tag">Permanent</span><div class="muted small">Untouched copy of the PC save</div></div>
             <button class="btn sm" data-vprev="${versions.pc_version}">${icons.eye} View</button><a class="btn sm ghost" href="/api/versions/${versions.pc_version}/download">${icons.dl}</a></div>
-          <div class="copy-card phone"><div class="ic">${icons.phone}</div><div style="flex:1"><b>Phone Copy (vault #${versions.phone_version})</b> <span class="tag">📌 Permanent</span><div class="muted small">Untouched copy of the phone save</div></div>
+          <div class="copy-card phone"><div class="ic">${icons.phone}</div><div style="flex:1"><b>Phone Copy (vault #${versions.phone_version})</b> <span class="tag">Permanent</span><div class="muted small">Untouched copy of the phone save</div></div>
             <button class="btn sm" data-vprev="${versions.phone_version}">${icons.eye} View</button><a class="btn sm ghost" href="/api/versions/${versions.phone_version}/download">${icons.dl}</a></div>
         </div>
-        <div class="counts">
-          <div class="count-chip clash"><b>${counts.clash}</b><div>Overlapping clash${counts.clash === 1 ? "" : "es"}<div class="muted small">you decide each one</div></div></div>
-          <div class="count-chip"><b>${counts.pc_only}</b><div><span class="tag pc">PC only</span><div class="muted small">merged automatically</div></div></div>
-          <div class="count-chip"><b>${counts.phone_only}</b><div><span class="tag phone">Phone only</span><div class="muted small">merged automatically</div></div></div>
-          ${counts.same ? `<div class="count-chip"><b>${counts.same}</b><div>Identical<div class="muted small">same change on both</div></div></div>` : ""}
-        </div>
+        <div class="counts-line"><span><b>${counts.clash}</b> overlapping clash${counts.clash === 1 ? "" : "es"} — you decide each one</span><span><b>${counts.pc_only}</b> PC only — merged automatically</span><span><b>${counts.phone_only}</b> Phone only — merged automatically</span>${counts.same ? `<span><b>${counts.same}</b> identical on both</span>` : ""}</div>
         <div class="muted small" style="margin-top:8px">Saved on PC and on Phone from the same original · detected ${fmtIso(c.created_at)}</div>
       </div>
     </details>
@@ -2661,7 +2778,7 @@ function drawConflict() {
       <span class="spacer"></span>
       <button class="btn ghost" id="cf-preview" data-busy="Building…">${icons.eye} Preview final document</button>
       <button class="btn primary" id="cf-apply" data-busy="Saving safely…">${clashes.length ? `Pick ${clashes.length} version${clashes.length === 1 ? "" : "s"} above to continue` : "Apply &amp; Save"}</button></div>`
-    : `<div class="card card-pad" style="margin-top:18px"><div class="row">${icons.shield}<div><b>Resolved.</b> Pre-merge snapshot #${res?.pre_merge_snapshot ?? "–"} was saved. PC Copy (#${versions.pc_version}) and Phone Copy (#${versions.phone_version}) remain available in Backup copies &amp; details above and in <a href="#settings?tab=recovery">Version Recovery</a>.</div></div></div>`}
+    : `<div class="inline-banner">${icons.shield}<span><b>Saved and synced.</b> Pre-merge snapshot #${res?.pre_merge_snapshot ?? "–"} was saved. PC Copy (#${versions.pc_version}) and Phone Copy (#${versions.phone_version}) remain available in Backup copies &amp; details above and in <a href="#settings?tab=recovery">Version Recovery</a>.</span></div>`}
   </div>`;
   bindVersionActions(main, () => routes.conflict(cf.id));
   $$(".conflict-choice").forEach((card) => bindClashCard(card));
@@ -2694,7 +2811,7 @@ function clashCard(ch, open, idx = 0) {
       ${choiceCard("phone", "Phone Version", icons.phone, ph)}
     </div>
     ${open ? `<div class="merge-links">
-      <button type="button" class="quiet-link ${sel.choice === "ai" ? "on" : ""}" data-merge-choice="ai" data-ch="${ch.id}" aria-pressed="${sel.choice === "ai"}">${icons.spark} Combine both with AI</button>
+      <button type="button" class="quiet-link ${sel.choice === "ai" ? "on" : ""}" data-merge-choice="ai" data-ch="${ch.id}" aria-pressed="${sel.choice === "ai"}">Combine both with AI</button>
       <button type="button" class="quiet-link ${sel.choice === "manual" ? "on" : ""}" data-merge-choice="manual" data-ch="${ch.id}" aria-pressed="${sel.choice === "manual"}">✎ Write my own wording</button>
     </div>` : ""}
     <div class="compare-row"><button type="button" class="quiet-link" data-compare-original="${ch.id}" aria-expanded="${showOriginal}">Compare with original</button></div>
@@ -2702,8 +2819,8 @@ function clashCard(ch, open, idx = 0) {
     ${sel.choice === "ai" ? `<div class="resolve-area">
       <label class="field" for="cf-ai-intent-${ch.id}">Instruction for the AI (optional)</label>
       <input class="input" id="cf-ai-intent-${ch.id}" data-intent-for="${ch.id}" value="${esc(sel.intent ?? cf.intent ?? "")}" placeholder="e.g. Keep both changes, but mention the mid-February kickoff.">
-      <div class="row" style="margin:10px 0 8px"><b class="small">${icons.spark} AI combined wording</b><span class="spacer"></span>
-        <button class="btn sm" data-regen="${ch.id}" data-busy="Combining…">${icons.spark} ${sel.text != null ? "Combine again" : "Combine both with AI"}</button></div>
+      <div class="row" style="margin:10px 0 8px"><b class="small">AI combined wording</b><span class="spacer"></span>
+        <button class="btn sm" data-regen="${ch.id}" data-busy="Combining…">${sel.text != null ? "Combine again" : "Combine both with AI"}</button></div>
       ${sel.loading ? `<div class="muted small">${spinner} Local AI is combining both edits…</div>` : sel.text != null ? `<textarea class="textarea" data-ch="${ch.id}" aria-label="AI combined wording">${esc(sel.text)}</textarea>` : `<p class="muted small" style="margin:0">No AI wording yet — add an optional instruction if you like, then choose Combine both with AI.</p>`}
       ${sel.explanation ? `<div class="muted small" style="margin-top:6px"><i>${esc(sel.explanation)}</i></div>` : ""}
       ${sel.text != null && !sel.loading ? `<div class="small" style="margin-top:8px;line-height:1.55;white-space:pre-wrap"><span class="muted">Change vs. original: </span>${wordDiff(base, sel.text)}</div>` : ""}</div>` : ""}
@@ -2883,7 +3000,7 @@ async function resolveConflict(mode) {
   if (!(await confirmBox("Apply & Save", `${msg}<br><br>A pre-merge snapshot is saved first, and both the PC Copy and Phone Copy stay in Version Recovery permanently.`, "Apply & Save"))) return;
   try {
     await api(`/api/conflicts/${cf.id}/resolve`, { method: "POST", body: { mode, choices: payloadChoices() } });
-    toast("<b>Conflict resolved.</b> Both original copies are still in Version Recovery.", "ok", 6000);
+    toast("<b>Saved and synced.</b> Both original copies are still in Version Recovery.", "ok", 6000);
     await refreshHealth();
     routes.conflict(cf.id);
   } catch (e) { toast(esc(e.message), "bad", 7000); }
@@ -2891,11 +3008,11 @@ async function resolveConflict(mode) {
 
 /* ============================================================ settings */
 const SETTINGS_TABS = [
-  ["workspace", "Workspace & Drive"],
-  ["local-ai", "Local AI"],
-  ["conflicts", "Sync Conflicts"],
+  ["conflicts", "Sync & Conflicts"],
+  ["workspace", "Drive & Workspace"],
   ["recovery", "Version Recovery"],
   ["activity", "Activity Log"],
+  ["local-ai", "Local AI"],
 ];
 
 async function pickFolder() {
@@ -2914,8 +3031,8 @@ function providerGlyph(id) {
 }
 
 routes.settings = async (_, params) => {
-  const requested = params.get("tab") || "workspace";
-  const tab = SETTINGS_TABS.some(([id]) => id === requested) ? requested : "workspace";
+  const requested = params.get("tab") || "conflicts";
+  const tab = SETTINGS_TABS.some(([id]) => id === requested) ? requested : "conflicts";
   const settingsData = await api("/api/settings");
   const { settings: s, models } = settingsData;
   const aiOptions = {
@@ -2924,8 +3041,11 @@ routes.settings = async (_, params) => {
     temperature_options: settingsData.temperature_options,
   };
   state.settings = s;
+  const pageHead = tab === "local-ai"
+    ? ["Local AI", "On-device model, context window, keep-warm timer and temperature. Quiet runtime status below."]
+    : ["Sync & Conflicts", "Drive connection, sync status and PC vs. Phone conflicts, all on this PC."];
   main.innerHTML = `<div class="view settings-view">
-    <div class="view-head"><div><h1>Settings</h1><p>Your workspace, Local AI, sync decisions and activity history — all in one place.</p></div></div>
+    <div class="view-head"><div><h1>${pageHead[0]}</h1><p>${pageHead[1]}</p></div></div>
     <div class="settings-tabs" role="tablist">
       ${SETTINGS_TABS.map(([id, label]) => `<button role="tab" class="settings-tab ${id === tab ? "active" : ""}" data-tab="${id}" aria-selected="${id === tab}">${label}</button>`).join("")}
     </div>
@@ -2944,7 +3064,7 @@ async function switchWorkspace(provider, path) {
     const r = await api("/api/storage/switch", { method: "POST", body: { provider, path } });
     await refreshHealth();
     toast(`Workspace changed to ${esc(r.label)}. ${r.documents} file${r.documents === 1 ? "" : "s"} ready.`, "ok", 6000);
-    go("settings?tab=workspace");
+    route();
   } catch (e) {
     toast(esc(e.message), "bad", 7000);
   }
@@ -2957,7 +3077,7 @@ async function renderWorkspacePanel(box, s) {
   box.innerHTML = `<div class="settings-grid">
     <div class="card settings-card">
       <h2>Workspace & Drive</h2>
-      <p class="muted small">Choose where your documents live. Elevate MC never writes its database or recovery copies into OneDrive or Google Drive.</p>
+      <p class="muted small">Choose where your documents live. The workspace never writes its database or recovery copies into OneDrive or Google Drive.</p>
       <div style="margin-top:14px">
         ${(d.providers || []).map((p) => `
           <div class="provider-option ${current.provider === p.id ? "current" : ""}" style="align-items:flex-start;flex-direction:column">
@@ -2983,7 +3103,7 @@ async function renderWorkspacePanel(box, s) {
         </button>
         <button type="button" class="theme-option ${theme === "dark" ? "active" : ""}" data-theme-choice="dark" aria-pressed="${theme === "dark"}">
           <span class="theme-swatch dark" aria-hidden="true"></span>
-          <span><b>Dark</b><small>Charcoal workspace</small></span>
+          <span><b>Dark</b><small>Dark surfaces</small></span>
         </button>
       </div>
       <div class="settings-divider">
@@ -3003,7 +3123,7 @@ async function renderWorkspacePanel(box, s) {
       item.setAttribute("aria-pressed", String(active));
     });
     try {
-      const theme = choice === "light" ? "light" : "charcoal";
+      const theme = choice === "light" ? "light" : "dark";
       await api("/api/settings", { method: "POST", body: { theme } });
       state.settings.theme = theme;
       s.theme = theme;
@@ -3053,6 +3173,23 @@ async function renderLocalAiPanel(box, s, models, aiOptions = {}) {
     : h.engine_installed
       ? "Local AI is not running yet. Choose Start Local AI below."
       : "The Local AI engine is not installed yet. Choose Install Local AI Engine below.";
+  const isInstalled = (m) => (h.models || []).some((x) => x === m.id || x === `${m.id}:latest`);
+  const modelCardHtml = (m) => {
+    const inst = isInstalled(m);
+    const pulling = pull.model === m.id && ["connecting", "downloading"].includes(pull.state);
+    const pct = pulling ? (pull.percent || 0) : 0;
+    return `<div class="model-card ${s.model === m.id ? "active" : ""}" data-model-card="${esc(m.id)}">
+      <input type="radio" name="model" value="${esc(m.id)}" ${s.model === m.id ? "checked" : ""} aria-label="${esc(m.label)}">
+      <div class="model-main"><div class="row"><b>${esc(m.label)}</b><span class="spacer"></span>${s.model === m.id ? '<span class="status-pill ready">Active</span>' : ""}<span class="tag ${inst ? "ok" : "warn"}">${inst ? "Installed" : "Not downloaded"}</span></div>
+        <div class="model-id">${esc(m.id)} · ${esc(m.note)}</div>
+        <div class="progress ${pulling ? "" : "hidden"}" data-pull-bar="${esc(m.id)}"><i style="width:${pct}%"></i></div>
+        <div class="progress-label ${pulling ? "" : "hidden"}" data-pull-text="${esc(m.id)}">${esc(pull.message || "")}</div>
+      </div>
+      ${inst ? "" : `<button class="btn sm" data-pull="${esc(m.id)}">${icons.dl} Download</button>`}
+    </div>`;
+  };
+  const installedModels = models.filter(isInstalled);
+  const availableModels = models.filter((m) => !isInstalled(m));
   box.innerHTML = `<div class="settings-grid">
     <div class="card settings-card">
       <h2>Local AI</h2>
@@ -3063,7 +3200,7 @@ async function renderLocalAiPanel(box, s, models, aiOptions = {}) {
       </div>
       <div class="row wrap" style="margin-top:12px">
         ${h.online ? `<button class="btn ghost" id="ai-check">${icons.restore} Check Again</button>` : `
-        <button class="btn primary" id="ai-start">${icons.spark} Start Local AI</button>
+        <button class="btn primary" id="ai-start">Start Local AI</button>
         ${h.engine_installed ? "" : `<button class="btn" id="ai-install">${icons.dl} Install Local AI Engine</button>`}
         <button class="btn ghost" id="ai-check">${icons.restore} Check Again</button>`}
       </div>
@@ -3090,21 +3227,9 @@ async function renderLocalAiPanel(box, s, models, aiOptions = {}) {
   <div class="card settings-card" style="margin-top:16px">
     <h2>Models</h2>
     <p class="muted small">Choose a model here, then download it once. Gemma 3 1B (Fast — recommended for 8 GB laptops) or Gemma 3 4B (Balanced). Changes save automatically; download progress appears below.</p>
-    <div style="margin-top:12px">
-      ${models.map((m) => {
-        const inst = (h.models || []).some((x) => x === m.id || x === `${m.id}:latest`);
-        const pulling = pull.model === m.id && ["connecting", "downloading"].includes(pull.state);
-        const pct = pulling ? (pull.percent || 0) : 0;
-        return `<div class="model-card ${s.model === m.id ? "active" : ""}" data-model-card="${esc(m.id)}">
-          <input type="radio" name="model" value="${esc(m.id)}" ${s.model === m.id ? "checked" : ""} aria-label="${esc(m.label)}">
-          <div class="model-main"><div class="row"><b>${esc(m.label)}</b><span class="spacer"></span><span class="tag ${inst ? "ok" : "warn"}">${inst ? "Installed" : "Not downloaded"}</span></div>
-            <div class="model-id">${esc(m.id)} · ${esc(m.note)}</div>
-            <div class="progress ${pulling ? "" : "hidden"}" data-pull-bar="${esc(m.id)}"><i style="width:${pct}%"></i></div>
-            <div class="progress-label ${pulling ? "" : "hidden"}" data-pull-text="${esc(m.id)}">${esc(pull.message || "")}</div>
-          </div>
-          ${inst ? "" : `<button class="btn sm" data-pull="${esc(m.id)}">${icons.dl} Download</button>`}
-        </div>`;
-      }).join("")}
+    <div style="margin-top:4px">
+      ${installedModels.length ? `<div class="model-group-title">Installed</div>${installedModels.map(modelCardHtml).join("")}` : ""}
+      ${availableModels.length ? `<div class="model-group-title">Available</div>${availableModels.map(modelCardHtml).join("")}` : ""}
     </div>
   </div>`;
   const saveAiSettings = async () => {
@@ -3209,13 +3334,29 @@ function pollInstall(box, s, models, aiOptions) {
 
 async function renderConflictsPanel(box) {
   const [list, docs] = await Promise.all([api("/api/conflicts"), api("/api/documents")]);
-  box.innerHTML = `<div class="settings-grid">
+  const drive = await api("/api/storage/detect");
+  const currentDrive = drive.current || {};
+  box.innerHTML = `<div class="card settings-card" style="margin-bottom:16px">
+      <h2>Drive</h2>
+      <p class="muted small">Choose where your documents live — OneDrive, Google Drive or the Demo Workspace. The workspace never writes its database or recovery copies into OneDrive or Google Drive.</p>
+      <div style="margin-top:8px">
+        ${(drive.providers || []).map((p) => `
+          <div class="provider-option ${currentDrive.provider === p.id ? "current" : ""}">
+            <div class="provider-icon">${providerGlyph(p.id)}</div>
+            <div style="flex:1;min-width:0"><div class="provider-name">${esc(p.label)}${currentDrive.provider === p.id ? ' <span class="status-pill ready">Active</span>' : ""}</div>
+              <div class="provider-path">${p.id === "demo" ? "Local sample workspace" : (p.paths[0] || "No folder detected")}</div></div>
+            ${p.id === "demo" ? `<button class="btn sm" data-sync-demo>Use demo</button>` : `<button class="btn sm" data-sync-browse="${p.id}">Choose folder…</button>`}
+          </div>
+          ${p.id !== "demo" && p.paths.length ? p.paths.map((path) => `<div class="detected-path"><span class="path-text" title="${esc(path)}">${esc(path)}</span><button class="btn sm ghost" data-sync-use="${p.id}" data-path="${esc(path)}">Use this folder</button></div>`).join("") : ""}`).join("")}
+      </div>
+    </div>
+  <div class="settings-grid">
     <div class="card settings-card">
       <h2>Sync Conflicts</h2>
-      <p class="muted small">When the same file is saved on your PC and on the phone portal, Elevate MC keeps both copies and helps you stitch them together.</p>
+      <p class="muted small">When the same file is saved on your PC and on the phone portal, the workspace keeps both copies and helps you stitch them together.</p>
       <div class="row wrap" style="margin-top:14px">
         <select class="select" id="sim-doc" style="max-width:360px">${docs.filter((d) => d.ext !== ".pdf").map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join("")}</select>
-        <button class="btn primary" id="sim-btn">${icons.phone} Simulate Phone Edit</button>
+        <button class="btn" id="sim-btn">${icons.phone} Simulate Phone Edit</button>
       </div>
     </div>
     <div class="card settings-card">
@@ -3231,6 +3372,12 @@ async function renderConflictsPanel(box) {
   $$(".conflict-row").forEach((r) => r.onclick = () => go(`conflict/${r.dataset.id}`));
   const btn = $("#sim-btn");
   if (btn) btn.onclick = (e) => { const id = Number($("#sim-doc").value); simulatePhone(e.currentTarget, docs.find((d) => d.id === id)); };
+  $$("[data-sync-demo]", box).forEach((b) => b.onclick = () => switchWorkspace("demo", ""));
+  $$("[data-sync-use]", box).forEach((b) => b.onclick = () => switchWorkspace(b.dataset.syncUse, b.dataset.path));
+  $$("[data-sync-browse]", box).forEach((b) => b.onclick = async () => {
+    const path = await pickFolder();
+    if (path) switchWorkspace(b.dataset.syncBrowse, path);
+  });
 }
 
 async function renderRecoveryPanel(box, kind) {

@@ -14,7 +14,7 @@ from app.services import ai_engine  # noqa: E402
 from tests.test_core import client, env  # noqa: E402,F401
 
 
-def _create(client, name: str = "SA Water", project: str = "Berth scheduling assistant",
+def _create(client, name: str = "Example Water", project: str = "Berth scheduling assistant",
             stage: str = "pilot") -> int:
     response = client.post("/api/readiness", json={
         "client_name": name,
@@ -46,7 +46,7 @@ def _comment(client, token: str, item_type: str, item_id: str, text: str,
 
 def test_share_creates_unique_tokens_and_client_page(client):
     first = _create(client)
-    second = _create(client, "SA Power Networks", "Field crew assistant")
+    second = _create(client, "Example Power", "Field crew assistant")
 
     token = _share(client, first)
     again = _share(client, first)
@@ -63,7 +63,7 @@ def test_share_creates_unique_tokens_and_client_page(client):
 
     page = client.get(f"/client/{token}")
     assert page.status_code == 200
-    assert "Elevate MC" in page.text
+    assert config.APP_NAME in page.text
     assert "/static/client.js" in page.text
 
     assert client.get("/client/not-a-real-token").status_code == 404
@@ -157,7 +157,7 @@ def test_complete_review_and_completed_list(client):
     assert body["assessment"]["client_reviewer_name"] == "Jane Smith"
     assert body["assessment"]["client_submitted_at"]
     assert body["comment_count"] == 2
-    assert "sent to your Elevate MC consultant" in body["message"]
+    assert f"sent to your {config.APP_NAME} consultant" in body["message"]
 
     payload = client.get(f"/api/client/{token}").json()
     assert payload["assessment"]["client_review_status"] == "completed"

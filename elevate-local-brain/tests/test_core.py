@@ -19,8 +19,8 @@ from app.parsers import docx_handler, pdf_handler, xlsx_handler  # noqa: E402
 from app.services import ai_engine, conflict_stitcher, indexer, seed_demo  # noqa: E402
 from app.storage import local_onedrive  # noqa: E402
 
-PROPOSAL = "Clients/SA Water/SA Water - AI Readiness Proposal.docx"
-WORKBOOK = "Firm/Elevate MC - Project Tracker & AI Readiness Register.xlsx"
+PROPOSAL = "Clients/Example Water/Example Water - AI Readiness Proposal.docx"
+WORKBOOK = f"Firm/{config.APP_NAME} - Project Tracker & AI Readiness Register.xlsx"
 POLICY = "Firm/Responsible AI Use Policy.pdf"
 
 
@@ -45,8 +45,8 @@ def env(tmp_path, monkeypatch):
 
 @pytest.fixture()
 def client(env, monkeypatch):
-    monkeypatch.setenv("BRAIN_NO_WATCH", "1")
-    monkeypatch.setenv("ELEVATE_NO_AI_AUTOSTART", "1")
+    monkeypatch.setenv("WORKSPACE_NO_WATCH", "1")
+    monkeypatch.setenv("WORKSPACE_NO_AI_AUTOSTART", "1")
     from fastapi.testclient import TestClient
     from app.main import app
     with TestClient(app) as c:
@@ -349,7 +349,7 @@ def test_audit_logs_search_and_cited_ask_sources(env, client, monkeypatch):
     assert detail["sources"] >= 1
     cited = detail["cited_sources"][0]
     assert cited["citation"] == 1
-    assert cited["name"] == "SA Water - AI Readiness Proposal.docx"
+    assert cited["name"] == "Example Water - AI Readiness Proposal.docx"
     assert cited["rel_path"] == PROPOSAL
     assert cited["doc_id"] and cited["locator"]
 

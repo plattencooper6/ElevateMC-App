@@ -1,4 +1,4 @@
-# Elevate MC - developer setup and launcher (Windows)
+# Drafting Desk - developer setup and launcher (Windows)
 #
 # Double-click start_app.bat. This script will:
 #   1. Find Python 3.11+ (or download and install the official Python 3.13
@@ -25,7 +25,7 @@ try {
 
 function Write-Header {
     Write-Host ''
-    Write-Host '  Elevate MC - Workspace' -ForegroundColor Cyan
+    Write-Host '  Drafting Desk - Workspace' -ForegroundColor Cyan
     Write-Host '  Local-first AI document workspace' -ForegroundColor DarkGray
     Write-Host ''
 }
@@ -140,7 +140,7 @@ function Install-Python {
     }
     $url = "https://www.python.org/ftp/python/$pythonVersion/python-$pythonVersion$packageSuffix.exe"
     $installer = Join-Path $env:TEMP "python-$pythonVersion$packageSuffix.exe"
-    $installLog = Join-Path $env:TEMP 'brain-python-install.log'
+    $installLog = Join-Path $env:TEMP 'workspace-python-install.log'
 
     Write-Step "Python 3.11+ was not found. Downloading Python $pythonVersion from python.org..."
     Write-Host '    This is a one-time, per-user install. No administrator rights needed.'
@@ -231,7 +231,7 @@ function New-AppEnvironment([string]$basePython) {
         try {
             Remove-Item -LiteralPath $venvDir -Recurse -Force
         } catch {
-            throw 'Could not rebuild .venv. Close Elevate MC if it is running, then run start_app.bat again.'
+            throw 'Could not rebuild .venv. Close Drafting Desk if it is running, then run start_app.bat again.'
         }
     }
 
@@ -264,7 +264,7 @@ try {
     }
 
     $requirementsHash = (Get-FileHash -LiteralPath $requirements -Algorithm SHA256).Hash
-    $stamp = Join-Path $venvDir '.brain-requirements.sha256'
+    $stamp = Join-Path $venvDir '.workspace-requirements.sha256'
     $needsDependencies = $true
     if (Test-Path -LiteralPath $stamp) {
         $oldHash = (Get-Content -LiteralPath $stamp -Raw).Trim()
@@ -286,9 +286,9 @@ try {
         Write-Host '    Dependencies are already up to date.' -ForegroundColor DarkGray
     }
 
-    $port = if ($env:BRAIN_PORT) { $env:BRAIN_PORT } else { '8765' }
+    $port = if ($env:WORKSPACE_PORT) { $env:WORKSPACE_PORT } else { '8765' }
     Write-Host ''
-    Write-Host "Starting Elevate MC at http://127.0.0.1:$port/" -ForegroundColor Green
+    Write-Host "Starting Drafting Desk at http://127.0.0.1:$port/" -ForegroundColor Green
     Write-Host 'Leave this window open. Press Ctrl+C to stop the app.' -ForegroundColor DarkGray
     Write-Host ''
 
@@ -311,7 +311,7 @@ try {
     Write-Host ''
     Write-Host 'Things to try:' -ForegroundColor Yellow
     Write-Host '  - Check your internet connection (the first run downloads Python and packages).'
-    Write-Host '  - Close any running copy of Elevate MC and run start_app.bat again.'
+    Write-Host '  - Close any running copy of Drafting Desk and run start_app.bat again.'
     Write-Host '  - If a firewall or proxy blocks python.org or PyPI, allow them and retry.'
     Write-Host ''
     exit 1

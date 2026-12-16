@@ -2,9 +2,9 @@
 # End-to-end API smoke test against a throwaway data dir (no desktop window).
 set -u
 cd "$(dirname "$0")/.."
-rm -rf /tmp/elevate_smoke
-export BRAIN_DATA_DIR=/tmp/elevate_smoke BRAIN_PORT=8799 BRAIN_NO_WATCH=1 ELEVATE_NO_AI_AUTOSTART=1
-.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8799 --log-level warning > /tmp/elevate_smoke.log 2>&1 &
+rm -rf /tmp/workspace_smoke
+export WORKSPACE_DATA_DIR=/tmp/workspace_smoke WORKSPACE_PORT=8799 WORKSPACE_NO_WATCH=1 WORKSPACE_NO_AI_AUTOSTART=1
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8799 --log-level warning > /tmp/workspace_smoke.log 2>&1 &
 PID=$!
 trap "kill $PID" EXIT
 sleep 3
@@ -29,4 +29,4 @@ echo "storage:  $(curl -s $B/api/storage/detect | J "print(d['current']['provide
 echo "ai:       $(curl -s $B/api/health | J "print(d['provider_label'], d['ai']['online'], d['ai']['engine_installed'])")"
 echo "ask:      $(curl -s -X POST $B/api/ask -H 'Content-Type: application/json' -d '{"question":"fixed fee"}' | J "print('ai' ,d['ai'],'sources',len(d['sources']))")"
 echo "ui:       $(curl -s -o /dev/null -w '%{http_code}' $B/) $(curl -s -o /dev/null -w '%{http_code}' $B/static/app.js) $(curl -s -o /dev/null -w '%{http_code}' $B/static/styles.css)"
-echo "--- server errors:"; grep -iE "traceback|error" /tmp/elevate_smoke.log || echo none
+echo "--- server errors:"; grep -iE "traceback|error" /tmp/workspace_smoke.log || echo none

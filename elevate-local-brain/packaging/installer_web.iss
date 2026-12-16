@@ -1,4 +1,4 @@
-; Elevate MC thin web installer (Inno Setup 6.5+ for the [Files] download flag).
+; Drafting Desk thin web installer (Inno Setup 6.5+ for the [Files] download flag).
 ; Downloads the app bundle and, when selected, the official portable headless
 ; Ollama bundle. No Ollama installer or desktop window is ever launched.
 #ifndef AppVersion
@@ -8,7 +8,7 @@
   #define OutputDir "..\dist"
 #endif
 #ifndef ReleaseRepo
-  #define ReleaseRepo "plattencooper6/ElevateMC-App"
+  #define ReleaseRepo "example/workspace-app"
 #endif
 #ifndef ReleaseTag
   #define ReleaseTag "2.0.0"
@@ -17,19 +17,19 @@
 
 [Setup]
 AppId={{B2E6D7A4-1F0C-4A88-9B6D-3E9A6F2A7C41}
-AppName=Elevate MC
+AppName=Drafting Desk
 AppVersion={#AppVersion}
-AppVerName=Elevate MC {#AppVersion}
-AppPublisher=Elevate MC
-DefaultDirName={localappdata}\Programs\Elevate MC
-DefaultGroupName=Elevate MC
+AppVerName=Drafting Desk {#AppVersion}
+AppPublisher=Drafting Desk
+DefaultDirName={localappdata}\Programs\Drafting Desk
+DefaultGroupName=Drafting Desk
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir={#OutputDir}
-OutputBaseFilename=ElevateMC-WebSetup
-SetupIconFile=..\assets\elevate.ico
-UninstallDisplayIcon={app}\ElevateMC.exe
+OutputBaseFilename=DraftingDesk-WebSetup
+SetupIconFile=..\assets\brand.ico
+UninstallDisplayIcon={app}\DraftingDesk.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
@@ -41,8 +41,8 @@ AllowNoIcons=yes
 ArchiveExtraction=full
 DisableWelcomePage=no
 VersionInfoVersion={#AppVersion}
-VersionInfoDescription=Elevate MC Workspace Setup
-VersionInfoProductName=Elevate MC
+VersionInfoDescription=Drafting Desk Workspace Setup
+VersionInfoProductName=Drafting Desk
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -54,24 +54,24 @@ Name: "installai"; Description: "Set up Local AI Engine"; GroupDescription: "Loc
 ; The zip holds the whole PyInstaller bundle, including app\static\client.html/.js/.css
 ; and data\readiness_schema.json. First-run Local AI defaults to gemma3:1b
 ; (app\config.py); not overridden here.
-Source: "{tmp}\ElevateMC-Windows.zip"; DestDir: "{app}"; Flags: external extractarchive recursesubdirs createallsubdirs ignoreversion
+Source: "{tmp}\DraftingDesk-Windows.zip"; DestDir: "{app}"; Flags: external extractarchive recursesubdirs createallsubdirs ignoreversion
 ; The optional portable engine is downloaded and extracted by Setup itself,
 ; behind the normal install progress bar, with no helper process or console.
 ; ExternalSize is an estimate because the URL always points at the latest release.
-Source: "{#AiUrl}"; DestName: "ollama-windows-amd64.zip"; DestDir: "{localappdata}\Elevate MC\engine"; \
+Source: "{#AiUrl}"; DestName: "ollama-windows-amd64.zip"; DestDir: "{localappdata}\Drafting Desk\engine"; \
   ExternalSize: 1_700_000_000; \
   Flags: external download extractarchive recursesubdirs createallsubdirs ignoreversion; Tasks: installai
 
 [Icons]
-Name: "{autoprograms}\Elevate MC"; Filename: "{app}\ElevateMC.exe"
-Name: "{autodesktop}\Elevate MC"; Filename: "{app}\ElevateMC.exe"; Tasks: desktopicon
+Name: "{autoprograms}\Drafting Desk"; Filename: "{app}\DraftingDesk.exe"
+Name: "{autodesktop}\Drafting Desk"; Filename: "{app}\DraftingDesk.exe"; Tasks: desktopicon
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
-Type: filesandordirs; Name: "{localappdata}\Elevate MC\engine"
+Type: filesandordirs; Name: "{localappdata}\Drafting Desk\engine"
 
 [Run]
-Filename: "{app}\ElevateMC.exe"; Description: "Launch Elevate MC"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\DraftingDesk.exe"; Description: "Launch Drafting Desk"; Flags: nowait postinstall skipifsilent
 
 [Code]
 var
@@ -80,8 +80,8 @@ var
 procedure InitializeWizard;
 begin
   DownloadPage := CreateDownloadPage(
-    'Downloading Elevate MC',
-    'Setup will download the Elevate MC application. This needs an internet connection.',
+    'Downloading Drafting Desk',
+    'Setup will download the Drafting Desk application. This needs an internet connection.',
     nil);
   DownloadPage.ShowBaseNameInsteadOfUrl := True;
 end;
@@ -92,15 +92,15 @@ begin
   if CurPageID = wpReady then
   begin
     DownloadPage.Clear;
-    DownloadPage.Add('https://github.com/{#ReleaseRepo}/releases/download/v{#ReleaseTag}/ElevateMC-Windows.zip',
-      'ElevateMC-Windows.zip', '');
+    DownloadPage.Add('https://github.com/{#ReleaseRepo}/releases/download/v{#ReleaseTag}/DraftingDesk-Windows.zip',
+      'DraftingDesk-Windows.zip', '');
     DownloadPage.Show;
     try
       try
         DownloadPage.Download;
       except
         if not DownloadPage.AbortedByUser then
-          MsgBox('Elevate MC could not download everything it needs. Check your internet connection and try again.',
+          MsgBox('Drafting Desk could not download everything it needs. Check your internet connection and try again.',
             mbError, MB_OK);
         Result := False;
       end;

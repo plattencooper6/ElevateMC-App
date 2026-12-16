@@ -1,6 +1,6 @@
 @echo off
 setlocal
-title Elevate MC - Setup and Launch (local)
+title Drafting Desk - Setup and Launch (local)
 cd /d "%~dp0"
 
 where powershell >nul 2>nul
@@ -17,7 +17,7 @@ set "RC=%errorlevel%"
 
 if not "%RC%"=="0" (
     echo.
-    echo Elevate MC could not start. See the messages above.
+    echo Drafting Desk could not start. See the messages above.
     echo.
     pause
 )

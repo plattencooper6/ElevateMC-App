@@ -1,4 +1,4 @@
-"""Elevate MC desktop entrypoint: FastAPI on loopback + native pywebview window.
+"""Workspace desktop entrypoint: FastAPI on loopback + native pywebview window.
 
 Windows uses the Edge WebView2 runtime that ships with Windows 10/11. A browser
 fallback is retained only for Linux development via ``--browser``.
@@ -68,7 +68,7 @@ def _open_window(url: str) -> bool:
     storage_path = config.DATA_DIR / "webview"
     storage_path.mkdir(parents=True, exist_ok=True)
     webview.create_window(
-        "Elevate MC",
+        f"{config.APP_NAME} — {config.APP_SUBTITLE}",
         url,
         width=1440,
         height=900,
@@ -98,14 +98,14 @@ def _open_window(url: str) -> bool:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Elevate MC Workspace")
+    parser = argparse.ArgumentParser(description=f"{config.APP_NAME} {config.APP_SUBTITLE}")
     parser.add_argument("--browser", action="store_true",
                         help="Linux development only: open the UI in a browser")
     args = parser.parse_args()
 
     config.ensure_dirs()
     if sys.stdout is None or sys.stderr is None:
-        log = open(config.DATA_DIR / "elevate.log", "a", encoding="utf-8", buffering=1)
+        log = open(config.DATA_DIR / "workspace.log", "a", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = log
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -119,9 +119,9 @@ def main() -> None:
             "app.main:app", host=config.HOST, port=config.PORT,
             log_level="warning", log_config=None,
         ))
-        threading.Thread(target=server.run, daemon=True, name="elevate-server").start()
+        threading.Thread(target=server.run, daemon=True, name="workspace-server").start()
         if not _wait_for_server(config.HOST, config.PORT):
-            logging.error("Elevate MC server did not start")
+            logging.error("%s server did not start", config.APP_NAME)
             return
 
     use_browser = args.browser and not sys.platform.startswith("win")
@@ -136,7 +136,7 @@ def main() -> None:
         if _open_window(url):
             return
         if sys.platform.startswith("win"):
-            logging.error("Elevate MC could not open its native window")
+            logging.error("%s could not open its native window", config.APP_NAME)
             return
         # Linux development fallback when no WebKit/GTK backend is installed.
         _open_browser(url)

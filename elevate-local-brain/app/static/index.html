@@ -1,54 +1,62 @@
 <!DOCTYPE html>
-<html lang="en-AU" data-theme="light">
+<html lang="en-AU" data-theme="light" data-brand-title="{{BRAND_NAME}} — {{BRAND_SUBTITLE}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Elevate MC — Workspace</title>
-  <meta name="description" content="Elevate MC Workspace: a private, on-device AI workspace for finding, searching and safely editing Word, Excel and PDF files.">
-  <link rel="icon" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0naHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmcnIHZpZXdib3g9JzAgMCAzMiAzMic+PHJlY3Qgd2lkdGg9JzMyJyBoZWlnaHQ9JzMyJyByeD0nOCcgZmlsbD0nI0VBNTgwQycvPjxwYXRoIGQ9Ik0xMCA5aDEydjNoLTl2M2g3djNoLTd2M2g5djNoLTEyeiIgZmlsbD0nI2ZmZicvPjwvc3ZnPg==">
+  <title>{{BRAND_NAME}} — {{BRAND_SUBTITLE}}</title>
+  <meta name="description" content="{{BRAND_NAME}} {{BRAND_SUBTITLE}}: {{BRAND_DESCRIPTION}}">
+  <meta name="brand-name" content="{{BRAND_NAME}}">
+  <link rel="icon" href="{{BRAND_FAVICON}}">
   <script>
     /* Apply the saved appearance before first paint to avoid a theme flash. */
     try {
-      var savedTheme = localStorage.getItem("elevate-theme");
+      var savedTheme = localStorage.getItem("workspace-theme");
       if (savedTheme === "dark") document.documentElement.dataset.theme = "dark";
     } catch (error) { /* private browsing */ }
   </script>
   <link rel="stylesheet" href="/static/styles.css">
+  <style id="brand-theme">{{BRAND_THEME_CSS}}</style>
+  <script src="/static/brand.js" defer></script>
 </head>
 <body>
 <div class="app" id="app">
   <aside class="sidenav" id="sidenav" aria-label="Main navigation">
     <div class="side-brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none"><path d="M5 4h14v3H9v3h8v3H9v3h10v3H5z" fill="currentColor"/></svg>
-      </span>
-      <span class="brand-copy"><span class="brand-name">Elevate MC</span><span class="brand-sub">Workspace</span></span>
+      <span class="brand-mark" data-brand="mark" aria-hidden="true">{{BRAND_MARK_SVG}}</span>
+      <span class="brand-copy"><span class="brand-name" data-brand="name">{{BRAND_NAME}}</span><span class="brand-sub" data-brand="subtitle">{{BRAND_SUBTITLE}}</span></span>
     </div>
 
     <nav class="side-nav" aria-label="Workspace">
-      <button class="nav-item" data-route="readiness" id="nav-readiness" type="button" title="Jobs">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M9 7V5.5A2.5 2.5 0 0 1 11.5 3h1A2.5 2.5 0 0 1 15 5.5V7M3 12h18"/></svg>
-        <span class="nav-text">Jobs</span><span class="nav-dot hidden" id="nav-readiness-dot"></span>
-      </button>
-      <button class="nav-item" data-route="files" id="nav-files" type="button" title="Documents">
+      <button class="nav-item" data-route="files" data-nav="files" id="nav-files" type="button" title="Documents">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3.5 7A2.5 2.5 0 0 1 6 4.5h3.6L12 7h6A2.5 2.5 0 0 1 20.5 9.5v7A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5Z"/></svg>
         <span class="nav-text">Documents</span>
       </button>
-      <button class="nav-item" data-route="settings" id="nav-settings" type="button" title="Settings">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
-        <span class="nav-text">Settings</span><span class="nav-dot hidden" id="conflict-badge" title="Unresolved sync conflict"></span>
+      <button class="nav-item" data-route="ask" data-nav="ask" id="nav-ask" type="button" title="Ask">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5c-1.2 0-2.4-.24-3.4-.7L3 21l1.7-6.1A8.5 8.5 0 1 1 21 11.5Z"/><path d="M9.5 9.2A2.6 2.6 0 0 1 12.2 7c1.4 0 2.6 1 2.6 2.3 0 1.8-2.5 2-2.5 3.7"/><circle cx="12.2" cy="16.6" r=".6" fill="currentColor"/></svg>
+        <span class="nav-text">Ask</span>
+      </button>
+      <button class="nav-item" data-route="settings?tab=conflicts" data-nav="sync" id="nav-sync" type="button" title="Sync &amp; Conflicts">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 12a8 8 0 0 0-14.5-3M4 12a8 8 0 0 0 14.5 3"/><path d="M5.5 4v5h5M18.5 20v-5h-5"/></svg>
+        <span class="nav-text">Sync &amp; Conflicts</span><span class="nav-dot hidden" id="conflict-badge" title="Unresolved sync conflict"></span>
+      </button>
+      <button class="nav-item" data-route="readiness" data-nav="readiness" id="nav-readiness" type="button" title="Readiness">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M9 7V5.5A2.5 2.5 0 0 1 11.5 3h1A2.5 2.5 0 0 1 15 5.5V7M3 12h18"/></svg>
+        <span class="nav-text">Readiness</span><span class="nav-dot hidden" id="nav-readiness-dot"></span>
+      </button>
+      <button class="nav-item" data-route="settings?tab=local-ai" data-nav="local-ai" id="nav-local-ai" type="button" title="Local AI">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></svg>
+        <span class="nav-text">Local AI</span>
       </button>
     </nav>
 
     <div class="sidenav-foot">
       <button class="side-status" id="ai-status" type="button" title="Check Local AI status">
-        <span class="status-dot"></span><span id="ai-status-text">Checking on-device AI…</span>
+        <span class="status-dot"></span><span id="ai-status-text">Checking Local AI…</span>
       </button>
-      <button class="workspace-chip" id="provider-pill" type="button" title="Open workspace settings">
+      <button class="workspace-chip" id="provider-pill" type="button" title="Open Sync &amp; Conflicts">
         <span class="workspace-dot"></span>
         <span class="provider-text" id="provider-text">Demo Workspace</span>
       </button>
-      <div class="side-meta" id="index-stats"></div>
       <button class="side-collapse" id="nav-collapse" type="button" title="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m14 8-4 4 4 4"/><path d="M19 5v14"/></svg>
         <span class="nav-text">Collapse</span>
@@ -69,8 +77,8 @@
     <kbd>Esc</kbd>
   </form>
   <div class="quick-search-foot">
-    <span>Every Word paragraph, Excel row and PDF page. No AI needed.</span>
-    <button type="button" class="quiet-action" id="quick-search-ask">Ask AI instead</button>
+    <span>Every Word paragraph, Excel row and PDF page. Works offline.</span>
+    <button type="button" class="quiet-action" id="quick-search-ask">Ask a question instead</button>
   </div>
 </dialog>
 <script type="module" src="/static/app.js"></script>

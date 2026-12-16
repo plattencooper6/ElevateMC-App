@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import csv
 import hashlib
+import html
 import io
 import json
 import logging
@@ -28,13 +29,13 @@ from .services import ai_engine, conflict_stitcher, indexer, readiness, seed_dem
 from .storage.base import FileInUseError
 from .storage.local_onedrive import get_storage, reset_storage
 
-log = logging.getLogger("elevate")
+log = logging.getLogger("workspace")
 _watcher: indexer.DebouncedWatcher | None = None
 
 
 def _start_watcher() -> None:
     global _watcher
-    if os.environ.get("BRAIN_NO_WATCH") == "1":
+    if os.environ.get("WORKSPACE_NO_WATCH") == "1":
         return
     _watcher = indexer.DebouncedWatcher()
     _watcher.start()
@@ -77,7 +78,7 @@ async def lifespan(app: FastAPI):
     # Never block the window from appearing while Local AI warms up. The same
     # background thread starts the engine (when allowed) and then pre-warms
     # the active model with the saved keep_alive (30m by default).
-    if os.environ.get("ELEVATE_NO_AI_AUTOSTART") != "1":
+    if os.environ.get("WORKSPACE_NO_AI_AUTOSTART") != "1":
         threading.Thread(target=_ai_warmup_background, daemon=True).start()
     db.audit("app_start", detail={"indexed": n, "provider": config.current_provider()})
     yield
@@ -86,7 +87,7 @@ async def lifespan(app: FastAPI):
     ai_engine.stop_private_engine()
 
 
-app = FastAPI(title="Elevate MC — Workspace", lifespan=lifespan, docs_url=None, redoc_url=None)
+app = FastAPI(title=f"{config.APP_NAME} — {config.APP_SUBTITLE}", lifespan=lifespan, docs_url=None, redoc_url=None)
 
 
 @app.exception_handler(FileInUseError)
@@ -978,7 +979,7 @@ def client_complete_review(token: str, body: ClientCompleteIn):
         "assessment": payload["assessment"],
         "submitted_at": result["submitted_at"],
         "comment_count": result["comment_count"],
-        "message": "Thanks — your review has been sent to your Elevate MC consultant.",
+        "message": f"Thanks — your review has been sent to your {config.APP_NAME} consultant.",
     }
 
 
@@ -1073,13 +1074,13 @@ def audit_export(format: str = "csv"):
     rows = db.query("SELECT id, ts, action, rel_path, detail FROM audit_log ORDER BY id ASC")
     if fmt == "json":
         payload = json.dumps(rows, indent=2, ensure_ascii=False, default=str)
-        media_type, filename = "application/json", "elevate-activity-log.json"
+        media_type, filename = "application/json", "activity-log.json"
     else:
         buf = io.StringIO(newline="")
         writer = csv.DictWriter(buf, fieldnames=AUDIT_COLUMNS, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
-        payload, media_type, filename = buf.getvalue(), "text/csv", "elevate-activity-log.csv"
+        payload, media_type, filename = buf.getvalue(), "text/csv", "activity-log.csv"
     return Response(
         content=payload,
         media_type=media_type,
@@ -1088,35 +1089,102 @@ def audit_export(format: str = "csv"):
 
 
 # ------------------------------------------------------------------ static UI
-CLIENT_404_HTML = """<!DOCTYPE html>
+def _brand_palette_css(palette: dict | None, selector: str = ":root") -> str:
+    if not isinstance(palette, dict):
+        return ""
+    decls = []
+    for key, value in palette.items():
+        if not re.fullmatch(r"[a-z0-9-]+", str(key), flags=re.I):
+            continue
+        if not re.fullmatch(r"#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})", str(value or "")):
+            continue
+        decls.append(f"--{key}:{value};")
+    return f"{selector}{{{''.join(decls)}}}" if decls else ""
+
+
+def _brand_context() -> dict:
+    brand = config.load_brand() or {}
+    palette = brand.get("palette") if isinstance(brand.get("palette"), dict) else {}
+    dark = brand.get("dark_palette") if isinstance(brand.get("dark_palette"), dict) else {}
+    theme_css = "".join(part for part in (
+        _brand_palette_css(palette, ":root"),
+        _brand_palette_css(dark, 'html[data-theme="dark"]'),
+    ) if part)
+    mark = brand.get("mark") if isinstance(brand.get("mark"), dict) else {}
+    favicon_svg = str(mark.get("favicon_svg") or mark.get("svg") or "")
+    favicon = ("data:image/svg+xml;base64," +
+               base64.b64encode(favicon_svg.encode("utf-8")).decode("ascii")) if favicon_svg else ""
+    return {
+        "name": html.escape(str(brand.get("name") or "Workspace")),
+        "subtitle": html.escape(str(brand.get("subtitle") or "Workspace")),
+        "client_review_label": html.escape(str(brand.get("client_review_label") or "Client Review")),
+        "description": html.escape(str(brand.get("description") or "")),
+        "mark_svg": str(mark.get("svg") or ""),
+        "favicon": favicon,
+        "theme_css": theme_css,
+        "palette": palette,
+        "raw_name": str(brand.get("name") or "Workspace"),
+    }
+
+
+def _render_brand_html(template: str) -> str:
+    ctx = _brand_context()
+    out = template
+    for token, value in (
+        ("{{BRAND_NAME}}", ctx["name"]),
+        ("{{BRAND_SUBTITLE}}", ctx["subtitle"]),
+        ("{{BRAND_CLIENT_REVIEW_LABEL}}", ctx["client_review_label"]),
+        ("{{BRAND_DESCRIPTION}}", ctx["description"]),
+        ("{{BRAND_MARK_SVG}}", ctx["mark_svg"]),
+        ("{{BRAND_FAVICON}}", ctx["favicon"]),
+        ("{{BRAND_THEME_CSS}}", ctx["theme_css"]),
+    ):
+        out = out.replace(token, value)
+    return out
+
+
+def _client_404_html() -> str:
+    ctx = _brand_context()
+    palette = ctx["palette"]
+    shell = palette.get("bg-shell", "#F6F5F0")
+    surface = palette.get("bg-surface", "#FFFFFF")
+    subtle = palette.get("bg-subtle", "#EFEDE6")
+    border = palette.get("border-hairline", "#E2E0D8")
+    strong = palette.get("border-strong", "#C8C4B8")
+    text = palette.get("text-primary", "#171B21")
+    text_secondary = palette.get("text-secondary", "#4A535E")
+    accent = palette.get("accent-primary", "#1B3B5A")
+    name = ctx["name"]
+    return f"""<!DOCTYPE html>
 <html lang="en-AU">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Client review link not available · Elevate MC</title>
+<title>Client review link not available · {name}</title>
 <style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
-         font-family: "Segoe UI", system-ui, sans-serif; color: #fff; background: #2e2e2e; }
-  .card { width: min(520px, 100%); background: #383838; border: 1px solid #4a4a4a;
-          border-top: 4px solid #f28522; border-radius: 6px; padding: 32px; }
-  .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 22px;
-           font-weight: 700; letter-spacing: .01em; }
-  .mark { width: 30px; height: 30px; border-radius: 5px; display: grid; place-items: center;
-          background: #f28522; color: #fff; font-size: 15px; }
-  h1 { margin: 0 0 10px; font-size: 24px; }
-  p { margin: 0; color: #bdbdbd; line-height: 1.6; }
-  .hint { margin-top: 18px; padding-top: 16px; border-top: 1px solid #4a4a4a; font-size: 13px; }
+  * {{ box-sizing: border-box; }}
+  body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+         font-family: "IBM Plex Sans", system-ui, sans-serif; color: {text}; background: {shell}; }}
+  .card {{ width: min(520px, 100%); background: {surface}; border: 1px solid {border};
+          border-top: 4px solid {accent}; border-radius: 8px; padding: 32px; }}
+  .brand {{ display: flex; align-items: center; gap: 8px; margin-bottom: 24px; font-weight: 600; }}
+  .mark {{ width: 32px; height: 32px; border-radius: 4px; display: grid; place-items: center;
+          background: {accent}; color: {shell}; font-size: 15px; }}
+  h1 {{ margin: 0 0 8px; font-family: Georgia, serif; font-size: 24px; font-weight: 500; }}
+  p {{ margin: 0; color: {text_secondary}; line-height: 1.6; }}
+  .hint {{ margin-top: 16px; padding-top: 16px; border-top: 1px solid {border}; font-size: 13px; color: {text_secondary}; }}
+  .btn {{ display: inline-block; margin-top: 16px; padding: 8px 16px; border-radius: 6px;
+         background: {accent}; color: {surface}; text-decoration: none; font-size: 13px; font-weight: 600; }}
+  .btn:hover {{ background: {palette.get("accent-primary-hover", accent)}; }}
 </style>
 </head>
 <body>
   <main class="card">
-    <div class="brand"><span class="mark">E</span> Elevate MC</div>
+    <div class="brand"><span class="mark" aria-hidden="true">{ctx["mark_svg"]}</span> {name}</div>
     <h1>This review link isn’t available</h1>
     <p>The link may have been replaced or the review is no longer shared. Your report has not
        been changed.</p>
-    <p class="hint">Please ask your Elevate MC consultant for a fresh client review link.</p>
+    <p class="hint">Please ask your consultant for a fresh client review link.</p>
   </main>
 </body>
 </html>"""
@@ -1124,15 +1192,17 @@ CLIENT_404_HTML = """<!DOCTYPE html>
 
 @app.get("/")
 def index():
-    return FileResponse(config.STATIC_DIR / "index.html")
+    template = (config.STATIC_DIR / "index.html").read_text("utf-8")
+    return HTMLResponse(_render_brand_html(template))
 
 
 @app.get("/client/{token}")
 def client_page(token: str):
     """Serve the standalone client page only when the token resolves to a real job."""
     if readiness.assessment_by_share_token(token) is None:
-        return HTMLResponse(CLIENT_404_HTML, status_code=404)
-    return FileResponse(config.STATIC_DIR / "client.html")
+        return HTMLResponse(_client_404_html(), status_code=404)
+    template = (config.STATIC_DIR / "client.html").read_text("utf-8")
+    return HTMLResponse(_render_brand_html(template))
 
 
 @app.middleware("http")

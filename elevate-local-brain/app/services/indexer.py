@@ -14,7 +14,7 @@ from ..parsers import docx_handler, pdf_handler, xlsx_handler
 from ..storage.base import StorageProvider
 from ..storage.local_onedrive import get_storage
 
-log = logging.getLogger("brain.indexer")
+log = logging.getLogger("workspace.indexer")
 
 HANDLERS = {".docx": docx_handler, ".xlsx": xlsx_handler, ".pdf": pdf_handler}
 
@@ -423,7 +423,7 @@ def radar(limit: int = 8) -> list[dict]:
         elif age_m < 24:
             reasons.append(f"Saved {int(age_m)}h ago")
         if age_o < 24 and d["last_opened"]:
-            reasons.append("Opened in Elevate MC today")
+            reasons.append(f"Opened in {config.APP_NAME} today")
         if d["edit_count"]:
             reasons.append(f"{d['edit_count']} AI-assisted edit(s)")
         out.append({**d, "score": round(score, 4), "reasons": reasons, "open_now": open_now})

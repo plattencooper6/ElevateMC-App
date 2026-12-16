@@ -6,9 +6,6 @@ import os
 import sys
 from pathlib import Path
 
-APP_NAME = "Elevate MC"
-APP_SUBTITLE = "Workspace"
-
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 
@@ -22,30 +19,47 @@ def resource_path(relative: str | Path) -> Path:
     return Path(bundle) / relative if bundle else BASE_DIR / relative
 
 
+BRAND_PATH = BASE_DIR / "app" / "static" / "brand.json"
+
+
+def load_brand() -> dict:
+    """Load the single generic white-label brand config (app/static/brand.json)."""
+    try:
+        data = json.loads(resource_path("app/static/brand.json").read_text("utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+BRAND_CONFIG = load_brand()
+APP_NAME = str(BRAND_CONFIG.get("name") or "Workspace")
+APP_SUBTITLE = str(BRAND_CONFIG.get("subtitle") or "Workspace")
+
+
 def _default_data_dir() -> Path:
-    override = os.environ.get("ELEVATE_DATA_DIR") or os.environ.get("BRAIN_DATA_DIR")
+    override = os.environ.get("WORKSPACE_DATA_DIR") or os.environ.get("APP_DATA_DIR")
     if override:
         return Path(override)
     if sys.platform.startswith("win"):
         local = os.environ.get("LOCALAPPDATA")
         if local:
-            return Path(local) / "Elevate MC"
+            return Path(local) / APP_NAME
     return BASE_DIR / "data"
 
 
 DATA_DIR = _default_data_dir().resolve()
-DEMO_DIR = Path(os.environ.get("ELEVATE_DEMO_DIR", DATA_DIR / "demo_workspace")).resolve()
+DEMO_DIR = Path(os.environ.get("WORKSPACE_DEMO_DIR", DATA_DIR / "demo_workspace")).resolve()
 # ONEDRIVE_DIR is retained as the active workspace root name for compatibility with
 # the storage layer. It is refreshed from settings by ensure_dirs()/switch_workspace().
-ONEDRIVE_DIR = Path(os.environ.get("ELEVATE_WORKSPACE_DIR", DEMO_DIR)).resolve()
+ONEDRIVE_DIR = Path(os.environ.get("WORKSPACE_DIR", DEMO_DIR)).resolve()
 RECOVERY_DIR = DATA_DIR / "_recovery"
 DB_PATH = DATA_DIR / "app.db"
 SETTINGS_PATH = DATA_DIR / "settings.json"
 STATIC_DIR = resource_path("app/static")
-ICON_PATH = resource_path("assets/elevate.ico")
+ICON_PATH = resource_path("assets/brand.ico")
 
 HOST = "127.0.0.1"
-PORT = int(os.environ.get("BRAIN_PORT", "8765"))
+PORT = int(os.environ.get("WORKSPACE_PORT", "8765"))
 
 # Ollama is ONLY ever reached on loopback. Never change this to a remote host.
 OLLAMA_HOST = "http://127.0.0.1:11434"
@@ -55,12 +69,12 @@ OLLAMA_ENGINE_ARCHIVE = "ollama-windows-amd64.zip"
 
 
 def engine_dir() -> Path:
-    """Private portable Local AI engine managed by Elevate MC."""
+    """Private portable Local AI engine managed by this app."""
     return DATA_DIR / "engine"
 
 
 def models_dir() -> Path:
-    """Ollama model store, kept inside Elevate MC's local data folder."""
+    """Ollama model store, kept inside the app's local data folder."""
     return DATA_DIR / "models"
 
 FAST_MODEL = "gemma3:1b"
@@ -110,7 +124,7 @@ DEFAULT_SETTINGS = {
     "num_ctx": DEFAULT_NUM_CTX,
     "keep_alive": KEEP_ALIVE,
     "temperature": 0.2,
-    "theme": "charcoal",
+    "theme": "light",
     "workspace_provider": "demo",
     "workspace_path": "",
 }
@@ -136,7 +150,7 @@ def ensure_dirs() -> None:
 
 
 def _normalise_theme(value: str | None) -> str:
-    return "light" if str(value or "").lower() == "light" else "charcoal"
+    return "dark" if str(value or "").strip().lower() == "dark" else "light"
 
 
 def normalise_ai_speed(value: object) -> str:
@@ -466,7 +480,7 @@ def switch_workspace(provider: str, path: str | None = None) -> dict:
             raise ValueError("Choose a folder rather than an entire drive.")
         data_dir = DATA_DIR.resolve()
         if root == data_dir or data_dir in root.parents or root in data_dir.parents:
-            raise ValueError("Choose a folder that does not contain the Elevate MC application-data folder.")
+            raise ValueError(f"Choose a folder that does not contain the {APP_NAME} application-data folder.")
     save_settings({
         "workspace_provider": provider,
         "workspace_path": "" if provider == "demo" else str(root),

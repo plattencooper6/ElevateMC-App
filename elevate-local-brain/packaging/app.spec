@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller build for the Elevate MC native Windows app.
+"""PyInstaller build for the Drafting Desk native Windows app.
 
-Persistent data lives in %LOCALAPPDATA%\\Elevate MC (see app/config.py); only the
+Persistent data lives in %LOCALAPPDATA%\\Drafting Desk (see app/config.py); only the
 read-only UI resources and dependencies are bundled into this one-folder build.
 """
 import sys
@@ -84,7 +84,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="ElevateMC",
+    name="DraftingDesk",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -95,7 +95,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=str(ROOT / "assets" / "elevate.ico"),
+    icon=str(ROOT / "assets" / "brand.ico"),
 )
 
 coll = COLLECT(
@@ -105,5 +105,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="ElevateMC",
+    name="DraftingDesk",
 )

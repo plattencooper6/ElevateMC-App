@@ -27,7 +27,7 @@ from .. import config
 from .. import database as db
 from ..runtime import hidden_process_kwargs
 
-log = logging.getLogger("elevate.ai")
+log = logging.getLogger("workspace.ai")
 
 
 class AIUnavailable(Exception):
@@ -77,7 +77,7 @@ def _is_windows() -> bool:
 
 
 def private_engine_exe() -> Path:
-    """The portable engine Elevate MC owns: %LOCALAPPDATA%\\Elevate MC\\engine\\ollama.exe."""
+    """The portable engine this app owns: <data>/engine/ollama.exe."""
     return config.engine_dir() / "ollama.exe"
 
 
@@ -756,9 +756,9 @@ def _build_ask_prompt(question: str, snippets: list[dict]) -> tuple[str, str, li
         parts.append(block)
         used.append(sn)
         total += len(block)
-    system = ("You are Elevate MC, a private on-device assistant for Elevate MC consultants. Answer ONLY from "
-              "the numbered sources. If the sources don't contain the answer, say so. Be concise and "
-              "cite source numbers.")
+    system = (f"You are {config.APP_NAME}, a private on-device assistant for {config.APP_NAME} consultants. "
+              "Answer ONLY from the numbered sources. If the sources don't contain the answer, say so. "
+              "Be concise and cite source numbers.")
     prompt = "Sources:\n\n" + "\n\n".join(parts) + f"\n\nQuestion: {question}" if parts else ""
     return system, prompt, used
 
@@ -848,13 +848,13 @@ CLIENT_AI_OFFLINE_MESSAGE = (
 
 def _client_prompts(context: str, question: str, item: dict | None = None) -> tuple[str, str]:
     system = (
-        "You are the friendly, plain-English guide inside an Elevate MC client review page. "
+        f"You are the friendly, plain-English guide inside a {config.APP_NAME} client review page. "
         "You help a non-technical client understand their own AI readiness report. Answer ONLY "
         "from the report details provided below. Never mention other clients, other assessments, "
         "internal documents, workspace files, consultants' private notes or any system you cannot "
         "see. Use warm Australian English, avoid jargon and acronyms, and keep the answer under "
         "150 words. If the report does not contain the answer, say so simply and suggest the "
-        "client asks their Elevate MC consultant. Never invent scores, facts or recommendations."
+        f"client asks their {config.APP_NAME} consultant. Never invent scores, facts or recommendations."
     )
     focus = ""
     if item:
@@ -875,7 +875,7 @@ def answer_client_report_question(context: str, question: str,
     system, user = _client_prompts(context, question, item)
     result = chat_structured(system, user, ClientReportAnswer)
     answer = result.answer.strip() or (
-        "I could not find that in your report. Your Elevate MC consultant can help with this one.")
+        f"I could not find that in your report. Your {config.APP_NAME} consultant can help with this one.")
     return {"answer": answer, "ai": True}
 
 
@@ -956,7 +956,7 @@ def _explain_prompts(question: dict, level_name: str, stage_label: str,
                     if minimum is not None else
                     f"There is no minimum score for the {stage_label} stage on this question.")
     system = (
-        "You are a senior Elevate MC AI-readiness consultant helping a non-technical client "
+        f"You are a senior {config.APP_NAME} AI-readiness consultant helping a non-technical client "
         "understand the AI Readiness Decision Register. Use plain Australian English, avoid jargon "
         "and acronyms, and never invent facts about the client. Explain the underlying maturity "
         "question, not just the scoring scale. Return a 2-3 sentence explanation and exactly one "
@@ -1030,7 +1030,7 @@ def _action_plan_prompts(assessment: dict, summary: dict) -> tuple[str, str]:
     if not lines:
         lines.append("- No failed readiness thresholds or required development items.")
     system = (
-        "You are a senior Elevate MC AI-readiness consultant. Create a concise, practical "
+        f"You are a senior {config.APP_NAME} AI-readiness consultant. Create a concise, practical "
         "30-60-90 day remediation checklist for the client using ONLY the listed failed or "
         "incomplete register items. Do not add new facts, vendors or technologies. Put the "
         "highest-priority and pre-pilot must-haves in the first 30 days. Use short action "

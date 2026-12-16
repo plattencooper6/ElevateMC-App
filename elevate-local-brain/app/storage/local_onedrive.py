@@ -68,7 +68,7 @@ class LocalOneDrive(StorageProvider):
         raise FileInUseError(p.name)
 
     def _atomic_write(self, p: Path, data: bytes) -> None:
-        tmp = p.with_name(f"~elevate_{p.name}.{os.getpid()}.tmp")
+        tmp = p.with_name(f"~workspace_{p.name}.{os.getpid()}.tmp")
         tmp.write_bytes(data)
         for attempt in range(5):
             try:

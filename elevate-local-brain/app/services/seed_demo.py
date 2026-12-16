@@ -1,4 +1,4 @@
-"""Generates realistic Adelaide-based consulting demo files (.docx, .xlsx, .pdf) for Elevate MC."""
+"""Generates generic synthetic consulting demo files (.docx, .xlsx, .pdf)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,6 +8,8 @@ from docx.shared import Pt, RGBColor
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.worksheet.datavalidation import DataValidation
+
+from .. import config
 
 
 # ------------------------------------------------------------------ minimal PDF writer
@@ -24,7 +26,7 @@ def make_pdf(pages: list[list[str]], title: str = "Document") -> bytes:
     objs.append(b"<< /Type /Catalog /Pages 2 0 R >>")
     objs.append(f"<< /Type /Pages /Kids [{' '.join(f'{p} 0 R' for p in page_ids)}] /Count {n_pages} >>".encode())
     objs.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
-    objs.append(f"<< /Title ({_pdf_escape(title)}) /Producer (Elevate MC) >>".encode("cp1252", "replace"))
+    objs.append(f"<< /Title ({_pdf_escape(title)}) /Producer ({_pdf_escape(config.APP_NAME)}) >>".encode("cp1252", "replace"))
     for i, lines in enumerate(pages):
         ops = ["BT", "/F1 11 Tf", "15 TL", "56 790 Td"]
         for j, line in enumerate(lines):
@@ -52,29 +54,29 @@ def make_pdf(pages: list[list[str]], title: str = "Document") -> bytes:
 
 # ------------------------------------------------------------------ content
 PROPOSAL = [
-    ("Title", "AI Readiness Program — Proposal for SA Water"),
-    ("Normal", "Prepared by Elevate MC, Level 9, 25 Grenfell Street, Adelaide SA 5000. Version 0.7 (draft for partner review)."),
+    ("Title", "AI Readiness Program — Proposal for Example Water"),
+    ("Normal", f"Prepared by {config.APP_NAME}, Level 9, 100 Example Street, Example City. Version 0.7 (draft for partner review)."),
     ("Heading 1", "1. Executive Summary"),
-    ("Normal", "SA Water has asked Elevate MC to assess its readiness to adopt generative AI across customer operations, asset management and corporate services. We propose a twelve-week AI Readiness Program that scores readiness at Sector, Organisation and Team levels and produces a prioritised Decision Register."),
-    ("Normal", "The program is designed to respect the South Australian Government's information classification framework and keeps all sensitive asset data on-premises throughout the engagement."),
+    ("Normal", f"Example Water has asked {config.APP_NAME} to assess its readiness to adopt generative AI across customer operations, asset management and corporate services. We propose a twelve-week AI Readiness Program that scores readiness at Sector, Organisation and Team levels and produces a prioritised Decision Register."),
+    ("Normal", "The program is designed to respect the relevant government's information classification framework and keeps all sensitive asset data on-premises throughout the engagement."),
     ("Heading 1", "2. Scope of Work"),
-    ("Normal", "Phase 1 (weeks 1–3) covers discovery interviews with twenty-four stakeholders across Adelaide, Murray Bridge and Port Augusta, plus a review of current data governance and cyber controls."),
+    ("Normal", "Phase 1 (weeks 1–3) covers discovery interviews with twenty-four stakeholders across Example City, Riverbend and Northport, plus a review of current data governance and cyber controls."),
     ("Normal", "Phase 2 (weeks 4–8) runs readiness scoring workshops for each of the six business units and builds the AI Readiness Decision Register, rating every candidate use case on value, feasibility and risk."),
     ("Normal", "Phase 3 (weeks 9–12) delivers a 24-month roadmap, two prioritised pilot designs and a board-ready briefing pack."),
     ("Heading 1", "3. Commercials"),
     ("Normal", "Our fixed fee for the program is $186,000 excluding GST, invoiced in three milestone payments of 30%, 40% and 30% on completion of each phase."),
     ("Normal", "Travel to regional sites is included. Optional pilot build support is available at a blended rate of $1,850 per day."),
     ("Heading 1", "4. Team"),
-    ("Normal", "The engagement will be led by Priya Raman (Engagement Partner) with James O'Connell as Delivery Lead and Mei Lin Chen as Data & AI Specialist. A change management consultant will join for Phase 3."),
+    ("Normal", "The engagement will be led by Alex Morgan (Engagement Partner) with Jordan Lee as Delivery Lead and Sam Rivera as Data & AI Specialist. A change management consultant will join for Phase 3."),
     ("Heading 1", "5. Risks and Assumptions"),
     ("Normal", "We assume timely access to stakeholders and existing architecture documentation. The key delivery risk is workshop availability during the end-of-financial-year period, which we mitigate by scheduling Phase 2 sessions before 15 May."),
 ]
 
 SOW = [
-    ("Title", "Statement of Work — Digital Strategy Refresh, City of Adelaide"),
-    ("Normal", "Elevate MC Pty Ltd (ABN 12 345 678 901) and the Corporation of the City of Adelaide. SOW reference EMC-2026-041."),
+    ("Title", "Statement of Work — Digital Strategy Refresh, Example City Council"),
+    ("Normal", f"{config.APP_NAME} Pty Ltd and Example City Council. SOW reference SOW-2026-041."),
     ("Heading 1", "Background"),
-    ("Normal", "The City of Adelaide is refreshing its 2023 digital strategy to reflect new expectations for online services, smart-precinct data and responsible use of AI in customer contact."),
+    ("Normal", "Example City Council is refreshing its 2023 digital strategy to reflect new expectations for online services, smart-precinct data and responsible use of AI in customer contact."),
     ("Heading 1", "Deliverables"),
     ("Normal", "D1: Current-state assessment report covering 38 customer-facing services, due 20 February 2027."),
     ("Normal", "D2: Future-state service blueprint and AI use-case shortlist, due 27 March 2027."),
@@ -86,7 +88,7 @@ SOW = [
 ]
 
 POLICY_PDF = [
-    ["Elevate MC — Responsible AI Use Policy (v2.1)",
+    [f"{config.APP_NAME} — Responsible AI Use Policy (v2.1)",
      "Effective 1 July 2026. Owner: Managing Partner. Applies to all staff and contractors.",
      "",
      "1. Purpose",
@@ -95,7 +97,7 @@ POLICY_PDF = [
      "Approved tools run on-device or inside the firm's Microsoft 365 tenant only.",
      "",
      "2. Data Classification",
-     "OFFICIAL: may be processed by approved on-device AI tools such as Elevate MC.",
+     f"OFFICIAL: may be processed by approved on-device AI tools such as {config.APP_NAME}.",
      "OFFICIAL: Sensitive: on-device AI only, with partner approval recorded in the register.",
      "PROTECTED: no AI processing permitted without written client consent.",
      "",
@@ -112,18 +114,18 @@ POLICY_PDF = [
      "",
      "5. Incident Reporting",
      "Report suspected AI data leakage to the Privacy Officer within 24 hours.",
-     "Contact: privacy@elevatemc.com.au or 08 8123 4567."],
+     "Contact: privacy@example.com."],
 ]
 
 BRIEF_PDF = [
-    ["Client Brief - Flinders Health Network AI Triage Discovery",
-     "Client: Flinders Health Network, Bedford Park SA.",
-     "Sponsor: Dr Anjali Mehta, Chief Clinical Information Officer.",
+    ["Client Brief - Example Health Network AI Triage Discovery",
+     "Client: Example Health Network, Example Region.",
+     "Sponsor: Dr Casey Nguyen, Chief Clinical Information Officer.",
      "",
      "The client wants to understand whether AI-assisted triage notes could reduce",
      "emergency department documentation time by 20 percent without clinical risk.",
      "Budget envelope is $95,000 for a six-week discovery.",
-     "Key constraint: patient data must remain within the SA Health network.",
+     "Key constraint: patient data must remain within the regional health network.",
      "Decision required by the Clinical Advisory Committee on 12 March 2027."],
 ]
 
@@ -156,11 +158,11 @@ def _write_xlsx(path: Path) -> None:
     ws.title = "Project Tracker"
     headers = ["Project", "Client", "Lead", "Budget", "Spent", "Remaining", "% Used", "Status"]
     rows = [
-        ("AI Readiness Program", "SA Water", "Priya Raman", 186000, 41200, "On track"),
-        ("Digital Strategy Refresh", "City of Adelaide", "James O'Connell", 142500, 63800, "On track"),
-        ("AI Triage Discovery", "Flinders Health Network", "Mei Lin Chen", 95000, 12500, "Mobilising"),
-        ("Grants Portal Review", "Dept for Education SA", "Tom Fraser", 78000, 71900, "At risk"),
-        ("Port Operations Analytics", "Flinders Ports", "Priya Raman", 120000, 98000, "At risk"),
+        ("AI Readiness Program", "Example Water", "Alex Morgan", 186000, 41200, "On track"),
+        ("Digital Strategy Refresh", "Example City Council", "Jordan Lee", 142500, 63800, "On track"),
+        ("AI Triage Discovery", "Example Health Network", "Sam Rivera", 95000, 12500, "Mobilising"),
+        ("Grants Portal Review", "Example Education Department", "Taylor Brooks", 78000, 71900, "At risk"),
+        ("Port Operations Analytics", "Example Ports", "Alex Morgan", 120000, 98000, "At risk"),
     ]
     ws.append(headers)
     for i, (proj, client, lead, bud, spent, status) in enumerate(rows, start=2):
@@ -183,12 +185,12 @@ def _write_xlsx(path: Path) -> None:
     ws2.append(["Register ID", "Client", "Use Case", "Sector Readiness (1-5)", "Organisation Readiness (1-5)",
                 "Team Readiness (1-5)", "Overall", "Decision", "Owner"])
     scores = [
-        ("DR-001", "SA Water", "Predictive pipe-burst maintenance", 4, 3, 3, "Priya Raman"),
-        ("DR-002", "SA Water", "Customer billing enquiry assistant", 3, 3, 2, "Mei Lin Chen"),
-        ("DR-003", "City of Adelaide", "Smart-precinct parking forecasts", 4, 4, 3, "James O'Connell"),
-        ("DR-004", "City of Adelaide", "AI drafting for council reports", 2, 2, 2, "James O'Connell"),
-        ("DR-005", "Flinders Health Network", "ED triage note summarisation", 3, 2, 3, "Mei Lin Chen"),
-        ("DR-006", "Flinders Ports", "Berth scheduling optimisation", 4, 4, 4, "Priya Raman"),
+        ("DR-001", "Example Water", "Predictive pipe-burst maintenance", 4, 3, 3, "Alex Morgan"),
+        ("DR-002", "Example Water", "Customer billing enquiry assistant", 3, 3, 2, "Sam Rivera"),
+        ("DR-003", "Example City Council", "Smart-precinct parking forecasts", 4, 4, 3, "Jordan Lee"),
+        ("DR-004", "Example City Council", "AI drafting for council reports", 2, 2, 2, "Jordan Lee"),
+        ("DR-005", "Example Health Network", "ED triage note summarisation", 3, 2, 3, "Sam Rivera"),
+        ("DR-006", "Example Ports", "Berth scheduling optimisation", 4, 4, 4, "Alex Morgan"),
     ]
     for i, (rid, client, uc, s, o, t, owner) in enumerate(scores, start=2):
         ws2.append([rid, client, uc, s, o, t, f"=ROUND(AVERAGE(D{i}:F{i}),2)",
@@ -205,8 +207,8 @@ def _write_xlsx(path: Path) -> None:
 
     ws3 = wb.create_sheet("Resourcing")
     ws3.append(["Consultant", "Role", "Day Rate", "Days Allocated (Dec)", "Cost"])
-    team = [("Priya Raman", "Engagement Partner", 2600, 6), ("James O'Connell", "Delivery Lead", 1950, 14),
-            ("Mei Lin Chen", "Data & AI Specialist", 1850, 16), ("Tom Fraser", "Senior Consultant", 1500, 12)]
+    team = [("Alex Morgan", "Engagement Partner", 2600, 6), ("Jordan Lee", "Delivery Lead", 1950, 14),
+            ("Sam Rivera", "Data & AI Specialist", 1850, 16), ("Taylor Brooks", "Senior Consultant", 1500, 12)]
     for i, (n, r, rate, days) in enumerate(team, start=2):
         ws3.append([n, r, rate, days, f"=C{i}*D{i}"])
         ws3[f"C{i}"].number_format = '"$"#,##0'
@@ -220,18 +222,18 @@ def seed(root: Path, force: bool = False) -> list[Path]:
     root.mkdir(parents=True, exist_ok=True)
     if not force and any(p.suffix.lower() in {".docx", ".xlsx", ".pdf"} for p in root.rglob("*")):
         return []
-    (root / "Clients" / "SA Water").mkdir(parents=True, exist_ok=True)
-    (root / "Clients" / "City of Adelaide").mkdir(parents=True, exist_ok=True)
-    (root / "Clients" / "Flinders Health").mkdir(parents=True, exist_ok=True)
+    (root / "Clients" / "Example Water").mkdir(parents=True, exist_ok=True)
+    (root / "Clients" / "Example City Council").mkdir(parents=True, exist_ok=True)
+    (root / "Clients" / "Example Health").mkdir(parents=True, exist_ok=True)
     (root / "Firm").mkdir(parents=True, exist_ok=True)
     files = {
-        root / "Clients" / "SA Water" / "SA Water - AI Readiness Proposal.docx": lambda p: _write_docx(p, PROPOSAL),
-        root / "Clients" / "City of Adelaide" / "City of Adelaide - SOW Digital Strategy.docx":
+        root / "Clients" / "Example Water" / "Example Water - AI Readiness Proposal.docx": lambda p: _write_docx(p, PROPOSAL),
+        root / "Clients" / "Example City Council" / "Example City Council - SOW Digital Strategy.docx":
             lambda p: _write_docx(p, SOW),
-        root / "Firm" / "Elevate MC - Project Tracker & AI Readiness Register.xlsx": _write_xlsx,
+        root / "Firm" / f"{config.APP_NAME} - Project Tracker & AI Readiness Register.xlsx": _write_xlsx,
         root / "Firm" / "Responsible AI Use Policy.pdf":
             lambda p: p.write_bytes(make_pdf(POLICY_PDF, "Responsible AI Use Policy")),
-        root / "Clients" / "Flinders Health" / "Flinders Health - Client Brief.pdf":
+        root / "Clients" / "Example Health" / "Example Health - Client Brief.pdf":
             lambda p: p.write_bytes(make_pdf(BRIEF_PDF, "Client Brief")),
     }
     for p, fn in files.items():

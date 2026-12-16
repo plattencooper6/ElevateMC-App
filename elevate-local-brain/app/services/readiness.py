@@ -64,7 +64,7 @@ def schema_path() -> Path:
     """Resolve the bundled readiness schema in source and PyInstaller builds.
 
     Inside a PyInstaller bundle (``sys._MEIPASS`` set) the schema bundled by
-    ``packaging/elevate.spec`` under ``data/`` is authoritative. Otherwise
+    ``packaging/app.spec`` under ``data/`` is authoritative. Otherwise
     fall back cleanly to the repo's tracked ``data/readiness_schema.json``.
     """
     bundle = getattr(sys, "_MEIPASS", None)
@@ -1083,9 +1083,9 @@ def client_ai_context(payload: dict, item: dict | None = None) -> str:
 
 # ------------------------------------------------------------------ export
 _INK = "FF1F1F1F"
-_HEADER_FILL = PatternFill("solid", fgColor="FF2E2E2E")
-_BRAND_FILL = PatternFill("solid", fgColor="FFF28522")
-_LEVEL_FILL = PatternFill("solid", fgColor="FFFDF0E3")
+_HEADER_FILL = PatternFill("solid", fgColor="FF1B3B5A")
+_BRAND_FILL = PatternFill("solid", fgColor="FF142D45")
+_LEVEL_FILL = PatternFill("solid", fgColor="FFEDF2F7")
 _PASS_FILL = PatternFill("solid", fgColor="FFEAF5ED")
 _FAIL_FILL = PatternFill("solid", fgColor="FFFDEBEA")
 _NA_FILL = PatternFill("solid", fgColor="FFF3F3F3")
@@ -1125,7 +1125,7 @@ def _section_row(ws, row: int, text: str, columns: int) -> None:
     ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=columns)
     cell = ws.cell(row=row, column=1, value=text)
     cell.fill = _LEVEL_FILL
-    cell.font = Font(name="Segoe UI", size=11, bold=True, color="FF8A4A12")
+    cell.font = Font(name="Segoe UI", size=11, bold=True, color="FF1B3B5A")
     cell.alignment = Alignment(vertical="center")
     ws.row_dimensions[row].height = 22
 

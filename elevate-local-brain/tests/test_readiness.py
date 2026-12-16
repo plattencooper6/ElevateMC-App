@@ -36,7 +36,7 @@ def _complete_required_development(except_ids: set[str] | None = None) -> None:
 
 def _new_assessment(stage: str = PILOT) -> dict:
     created = readiness.create_assessment({
-        "client_name": "SA Water",
+        "client_name": "Example Water",
         "project_name": "Berth scheduling assistant",
         "consultant_name": "Alex Consultant",
         "target_stage": stage,
@@ -170,7 +170,7 @@ def test_stage_change_recalculates_thresholds(env):
 
 def test_crud_and_autosave_round_trip(client):
     created = client.post("/api/readiness", json={
-        "client_name": "SA Water",
+        "client_name": "Example Water",
         "project_name": "Berth scheduling assistant",
         "target_stage": PILOT,
         "consultant_name": "Alex Consultant",
@@ -232,7 +232,7 @@ def test_crud_and_autosave_round_trip(client):
 
 def test_xlsx_export_matches_register_shape(client):
     created = client.post("/api/readiness", json={
-        "client_name": "SA Water",
+        "client_name": "Example Water",
         "project_name": "Berth scheduling assistant",
         "target_stage": PILOT,
         "consultant_name": "Alex Consultant",
@@ -282,7 +282,7 @@ def test_xlsx_export_matches_register_shape(client):
 
 def test_xlsx_export_uses_stage_threshold_for_question_1_5(client):
     created = client.post("/api/readiness", json={
-        "client_name": "SA Water",
+        "client_name": "Example Water",
         "project_name": "Berth scheduling assistant",
         "target_stage": BUILD,
     }).json()
@@ -303,7 +303,7 @@ def test_xlsx_export_uses_stage_threshold_for_question_1_5(client):
 
 def test_ai_explain_and_plan_fail_gracefully_when_offline(client, monkeypatch):
     created = client.post("/api/readiness", json={
-        "client_name": "SA Water", "project_name": "Pilot", "target_stage": PILOT,
+        "client_name": "Example Water", "project_name": "Pilot", "target_stage": PILOT,
     }).json()
     aid = created["assessment"]["id"]
 

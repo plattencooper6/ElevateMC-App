@@ -9,7 +9,7 @@ def hidden_process_kwargs(detached: bool = False) -> dict:
     """Every Windows subprocess must be created without a console window.
 
     ``detached`` additionally asks Windows for a separate, windowless process
-    group; used for the private Ollama server so closing Elevate MC can stop it
+    group; used for the private Ollama server so closing the app can stop it
     deliberately instead of leaking a console.
     """
     if not sys.platform.startswith("win"):

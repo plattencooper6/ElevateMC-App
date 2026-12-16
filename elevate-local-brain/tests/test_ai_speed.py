@@ -63,7 +63,7 @@ def _mock_models(monkeypatch, models=("gemma3:1b", "gemma3:4b")):
 
 def _create_assessment(client, stage: str = "pilot") -> int:
     r = client.post("/api/readiness", json={
-        "client_name": "SA Water", "project_name": "Berth scheduling assistant",
+        "client_name": "Example Water", "project_name": "Berth scheduling assistant",
         "target_stage": stage, "consultant_name": "Alex Consultant",
     })
     assert r.status_code == 201, r.text
@@ -204,7 +204,7 @@ def test_num_predict_caps_per_feature(env, monkeypatch):
     assert payloads[-1]["options"]["num_predict"] == 280
 
     ai_engine.draft_readiness_action_plan(
-        {"client_name": "SA Water", "project_name": "Pilot"},
+        {"client_name": "Example Water", "project_name": "Pilot"},
         {"stage_label": "Pilot", "verdict_label": "Not Ready",
          "actions": [{"type": "readiness", "category": 1, "question_id": "2.2",
                       "title": "A gap", "detail": "Scored 1"}]})
@@ -388,8 +388,8 @@ def test_streaming_client_ask(client, monkeypatch):
     assert captured["payload"]["stream"] is True
     assert captured["payload"]["options"]["num_predict"] == 280
     prompt = captured["payload"]["messages"][1]["content"]
-    assert "Client A" not in prompt  # scoped to this assessment only (SA Water)
-    assert "SA Water" in prompt
+    assert "Client A" not in prompt  # scoped to this assessment only (Example Water)
+    assert "Example Water" in prompt
 
 
 def test_streaming_explain_and_cache(client, monkeypatch):
@@ -470,7 +470,7 @@ def test_streaming_document_ask_offline_keeps_sources(client, monkeypatch):
     r = client.post("/api/ask/stream", json={"question": "What is the fixed fee?"})
     assert r.status_code == 200, r.text
     assert "Local AI is not running yet" in r.text
-    assert "SA Water" in r.text  # local passages are still returned for reading
+    assert "Example Water" in r.text  # local passages are still returned for reading
 
 
 def test_nonstreaming_endpoints_still_intact(client, monkeypatch):

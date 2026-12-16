@@ -1,4 +1,4 @@
-// Elevate MC — standalone client review page. Vanilla JS, no build step, no CDN.
+// Standalone client review page. Vanilla JS, no build step, no CDN.
 (() => {
   "use strict";
 
@@ -12,8 +12,8 @@
   const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
   }[c]));
+  const brandName = () => document.querySelector('meta[name="brand-name"]')?.content || "";
 
-  const SPARK = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l1.9 5.6L19.5 9.5 13.9 11.4 12 17l-1.9-5.6L4.5 9.5l5.6-1.9zM19 15l.9 2.6 2.6.9-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z"/></svg>';
   const OFFLINE_QUESTION_MESSAGE = "Local AI is taking a short break right now, but your report is still available. You can keep reading and leaving comments, or try this question again in a moment.";
 
   const state = {
@@ -22,6 +22,7 @@
     submittedAt: "",
     name: "",
     comments: new Map(),
+    commentOpen: new Map(),
     itemByKey: new Map(),
     toastTimer: null,
   };
@@ -30,12 +31,24 @@
     return `${item.item_type}:${item.item_id}`;
   }
 
+  function commentHasText(key) {
+    const comment = state.comments.get(key);
+    return Boolean(comment && String(comment.comment_text || "").trim());
+  }
+
+  // Explicit true/false wins; missing entries auto-open saved comments only.
+  function commentVisible(key) {
+    const explicit = state.commentOpen.get(key);
+    if (explicit === true || explicit === false) return explicit;
+    return commentHasText(key);
+  }
+
   function safeId(key) {
     return String(key).replace(/[^a-zA-Z0-9_-]/g, "_");
   }
 
   function nameStorageKey() {
-    return `elevate-client-name:${TOKEN}`;
+    return `workspace-client-name:${TOKEN}`;
   }
 
   function fmtDateTime(iso) {
@@ -101,13 +114,8 @@
     catch { return false; }
   }
 
-  function aiShimmerHtml(label = "Generating…") {
-    return `<div class="ai-shimmer" role="status" aria-label="${esc(label)}">
-      <span class="ai-shimmer-bar"></span>
-      <span class="ai-shimmer-bar"></span>
-      <span class="ai-shimmer-bar" style="width:56%"></span>
-      <span class="ai-shimmer-label">${esc(label)}</span>
-    </div>`;
+  function aiShimmerHtml(label = "Searching indexed documents...") {
+    return `<div class="ai-shimmer" role="status" aria-label="${esc(label)}"><span class="cp-spinner"></span><span class="ai-shimmer-label">${esc(label)}</span></div>`;
   }
 
   function unwrapAiRevealWords(container) {
@@ -279,6 +287,7 @@
     if (!state.name && assessment.client_reviewer_name) {
       state.name = assessment.client_reviewer_name;
     }
+    state.commentOpen = new Map();
     render();
   }
 
@@ -287,12 +296,12 @@
     footer.hidden = true;
     const message = error && error.status === 404
       ? "This link may have been replaced, or the review is no longer shared. Your report has not been changed."
-      : (error && error.message) || "The review could not be loaded. Check that the Elevate MC app is still running.";
+      : (error && error.message) || "The review could not be loaded. Check that the app is still running.";
     main.innerHTML = `<section class="cp-error" role="alert">
-      <span class="cp-eyebrow">Elevate MC · Client review</span>
+      <span class="cp-eyebrow">${esc(brandName())} · Client review</span>
       <h1>We couldn’t open this review</h1>
       <p>${esc(message)}</p>
-      <p class="cp-error-hint">Please ask your Elevate MC consultant for a fresh client review link.</p>
+      <p class="cp-error-hint">Please ask your consultant for a fresh client review link.</p>
     </section>`;
   }
 
@@ -498,7 +507,7 @@
     const locked = state.submitted ? " readonly" : "";
     const prompted = priority ? " priority" : " ready";
     const hasComment = Boolean(comment && String(comment.comment_text || "").trim());
-    const commentOpen = hasComment;
+    const commentOpen = commentVisible(key);
     return `<article class="cp-item${prompted}" id="cp-item-${cleanId}">
       <div class="cp-item-head">
         <div class="cp-item-title">
@@ -511,14 +520,14 @@
       ${item.why ? `<p class="cp-item-why">${esc(item.why)}</p>` : ""}
       <div class="cp-item-actions">
         <button class="cp-btn sm ghost" type="button" data-comment-toggle="${esc(key)}"
-          aria-expanded="${commentOpen}" aria-controls="comment-panel-${cleanId}">${commentOpen ? "Hide comment" : "Add comment"}</button>
+          aria-expanded="${commentOpen}" aria-controls="comment-panel-${cleanId}">${commentOpen ? "Hide comment" : hasComment ? "Show comment" : "Add comment"}</button>
         <button class="cp-btn sm ghost" type="button" data-ask-toggle="${esc(key)}"
-          aria-expanded="false" aria-controls="ask-panel-${cleanId}">${SPARK} Ask AI</button>
+          aria-expanded="false" aria-controls="ask-panel-${cleanId}">Ask</button>
         <span class="cp-save${comment ? " saved" : ""}" data-save-for="${esc(key)}"
           role="status" aria-live="polite">${comment ? "Saved" : ""}</span>
       </div>
       <div class="cp-comment-panel" id="comment-panel-${cleanId}" data-comment-panel="${esc(key)}" ${commentOpen ? "" : "hidden"}>
-        <label class="cp-comment-label" for="comment-${cleanId}">Your comment <span class="cp-item-hint">Only your Elevate MC consultant sees this.</span></label>
+        <label class="cp-comment-label" for="comment-${cleanId}">Your comment <span class="cp-item-hint">Only your consultant sees this.</span></label>
         <textarea class="cp-textarea cp-comment" id="comment-${cleanId}"
           data-comment-key="${esc(key)}" data-item-type="${esc(item.item_type)}"
           data-item-id="${esc(item.item_id)}" placeholder="Add a comment for your consultant…"${locked}
@@ -544,7 +553,7 @@
     const locked = state.submitted ? " readonly" : "";
     return `<section class="cp-card cp-general">
       <h2>Anything else?</h2>
-      <p>Share any overall thoughts, questions or context for your Elevate MC consultant.</p>
+      <p>Share any overall thoughts, questions or context for your consultant.</p>
       <div class="cp-comment-label">
         <span>Overall comment</span>
         <span class="cp-save${comment ? " saved" : ""}" data-save-for="${key}"
@@ -744,7 +753,7 @@
     activeAskController = controller;
     const oldHtml = button.innerHTML;
     button.disabled = true;
-    button.innerHTML = '<span class="cp-spinner"></span> Thinking…';
+    button.innerHTML = '<span class="cp-spinner"></span> Searching...';
     answerEl.classList.remove("offline");
     answerEl.innerHTML = aiShimmerHtml();
     try {
@@ -809,16 +818,17 @@
     $$("[data-ask-panel]").forEach(bindAskPanel);
     $$("[data-comment-toggle]").forEach((button) => {
       button.addEventListener("click", () => {
-        const panel = $(`[data-comment-panel="${button.dataset.commentToggle}"]`);
+        const key = button.dataset.commentToggle;
+        const panel = $(`[data-comment-panel="${key}"]`);
         if (!panel) return;
-        panel.hidden = !panel.hidden;
-        const open = !panel.hidden;
-        button.setAttribute("aria-expanded", String(open));
-        button.textContent = open ? "Hide comment" : "Add comment";
-        if (open) {
-          const field = $(".cp-comment", panel);
-          if (field && !field.hasAttribute("readonly")) field.focus();
-        }
+        const field = $(".cp-comment", panel);
+        const nextOpen = !commentVisible(key);
+        state.commentOpen.set(key, nextOpen);
+        panel.hidden = !nextOpen;
+        button.setAttribute("aria-expanded", String(nextOpen));
+        const hasText = field ? Boolean(field.value.trim()) : commentHasText(key);
+        button.textContent = nextOpen ? "Hide comment" : hasText ? "Show comment" : "Add comment";
+        if (nextOpen && field && !field.hasAttribute("readonly")) field.focus();
       });
     });
     $$("[data-ask-toggle]").forEach((button) => {

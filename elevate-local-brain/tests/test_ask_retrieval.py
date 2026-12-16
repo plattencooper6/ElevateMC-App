@@ -70,7 +70,7 @@ def test_scoped_ask_passes_entire_small_document_to_ollama_prompt(env, monkeypat
 
         def json(self):
             return {"message": {"content": json.dumps(
-                {"answer": "It is an SA Water proposal.", "citations": [1], "confidence": "high"})}}
+                {"answer": "It is an Example Water proposal.", "citations": [1], "confidence": "high"})}}
 
     def fake_post(url, json=None, timeout=None):
         captured["payload"] = json

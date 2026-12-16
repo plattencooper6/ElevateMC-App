@@ -1,4 +1,4 @@
-"""Elevate MC v2: workspace switching, Local AI controls, branding and packaging paths."""
+"""Workspace packaging, branding, Local AI controls and workspace switching."""
 from __future__ import annotations
 
 import io
@@ -296,21 +296,21 @@ def test_model_pull_failure_uses_friendly_message(env, monkeypatch):
 def test_resource_path_uses_pyinstaller_bundle(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert config.resource_path("app/static") == tmp_path / "app/static"
-    assert config.resource_path(Path("assets/elevate.ico")) == tmp_path / "assets/elevate.ico"
+    assert config.resource_path(Path("assets/brand.ico")) == tmp_path / "assets/brand.ico"
 
 
 def test_packaging_artifacts_are_configured():
     root = config.BASE_DIR
-    spec = (root / "packaging" / "elevate.spec").read_text("utf-8")
+    spec = (root / "packaging" / "app.spec").read_text("utf-8")
     web = (root / "packaging" / "installer_web.iss").read_text("utf-8")
     offline = (root / "packaging" / "installer_offline.iss").read_text("utf-8")
     workflow = (root.parent / ".github" / "workflows" / "build-windows.yml").read_text("utf-8")
     build = (root / "packaging" / "build_windows.ps1").read_text("utf-8")
 
-    assert "console=False" in spec and "elevate.ico" in spec and "app/static" in spec
+    assert "console=False" in spec and "brand.ico" in spec and "app/static" in spec
     assert "sys._MEIPASS" not in spec  # user data must never live in the bundle
-    assert "CreateDownloadPage" in web and "ElevateMC-Windows.zip" in web
-    assert "plattencooper6/ElevateMC-App" in web
+    assert "CreateDownloadPage" in web and "DraftingDesk-Windows.zip" in web
+    assert "example/workspace-app" in web
     assert "/releases/download/v{#ReleaseTag}/" in web
     assert "ArchiveExtraction=full" in web and "PrivilegesRequired=lowest" in web
     assert "external extractarchive recursesubdirs" in web
@@ -318,11 +318,11 @@ def test_packaging_artifacts_are_configured():
     assert "OllamaSetup" not in web + offline + build
     assert "ollama-windows-amd64.zip" in web and "ollama-windows-amd64.zip" in build
     assert 'Name: "installai"; Description: "Set up Local AI Engine"' in web
-    assert 'DestDir: "{localappdata}\\Elevate MC\\engine"' in web
+    assert 'DestDir: "{localappdata}\\Drafting Desk\\engine"' in web
     assert "download extractarchive" in web and "Tasks: installai" in web
     assert "ExternalSize:" in web
     assert "CreateDownloadPage" not in offline  # offline installs from bundled files
-    assert "Source: \"..\\dist\\ElevateMC\\*\"" in offline
+    assert "Source: \"..\\dist\\DraftingDesk\\*\"" in offline
     assert 'Source: "vendor\\ollama-engine\\*"' in offline
     assert "BundledAI" in offline and "BundledAI" in build
     for name, script in (("web", web), ("offline", offline)):
@@ -337,7 +337,7 @@ def test_packaging_artifacts_are_configured():
         assert depth == 0, name
     assert "windows-latest" in workflow and "v*" in workflow
     assert "permissions:" in workflow and "contents: write" in workflow
-    assert "working-directory: elevate-local-brain" in workflow
+    assert "working-directory:" in workflow
     assert "RELEASE_REPO" in workflow and "-ReleaseRepo" in workflow
     assert "ReleaseRepo" in build and "/DReleaseTag=" in build
     assert "Python.Runtime.dll" in build and "WebView2Loader.dll" in build
@@ -350,14 +350,17 @@ def test_branding_has_no_legacy_labels_or_cdn(client):
     css = client.get("/static/styles.css").text
     visible = html + js
 
-    assert "Elevate MC" in html and "Workspace" in html
+    assert config.APP_NAME in html and config.APP_SUBTITLE in html
     for forbidden in ("The Brain", "Ask the Brain", "Open in Brain", "GOVERNANCE",
                       "Recovery Vault", "SQLite FTS5", "data/_recovery"):
         assert forbidden not in visible, forbidden
     assert "Activity Log" in js and "Version Recovery" in js
     assert "Workspace & Drive" in js and "Local AI" in js and "Sync Conflicts" in js
-    assert "--brand: #f28522" in css and "--bg: #2e2e2e" in css
-    assert "--sidebar: #232323" in css and "--brand-hover: #dc7315" in css
-    assert "#0f6cbd" not in css
+    # DESIGN.md §4 exact tokens replace the legacy orange identity.
+    assert "--accent-primary:#1B3B5A" in css and "--bg-shell:#F6F5F0" in css
+    assert "--accent-primary-hover:#142D45" in css and "--bg-surface:#FFFFFF" in css
+    assert "--status-ready:#1D6B49" in css and "--status-conflict:#9A4712" in css
+    assert "#f28522" not in css.lower() and "#ea580c" not in css.lower()
+    assert "linear-gradient" not in css
     assert "cdn.jsdelivr.net" not in visible
-    assert (config.BASE_DIR / "assets" / "elevate.ico").read_bytes().startswith(b"\x00\x00\x01\x00")
+    assert (config.BASE_DIR / "assets" / "brand.ico").read_bytes().startswith(b"\x00\x00\x01\x00")

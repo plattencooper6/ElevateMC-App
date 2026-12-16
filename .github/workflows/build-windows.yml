@@ -45,41 +45,41 @@ jobs:
       - name: Upload Windows bundle
         uses: actions/upload-artifact@v4
         with:
-          name: ElevateMC-Windows-Bundle
-          path: elevate-local-brain/dist/ElevateMC/**
+          name: DraftingDesk-Windows-Bundle
+          path: elevate-local-brain/dist/DraftingDesk/**
           if-no-files-found: error
 
       - name: Upload portable zip
         uses: actions/upload-artifact@v4
         with:
-          name: ElevateMC-Windows-Zip
-          path: elevate-local-brain/dist/ElevateMC-Windows.zip
+          name: DraftingDesk-Windows-Zip
+          path: elevate-local-brain/dist/DraftingDesk-Windows.zip
           if-no-files-found: error
 
       - name: Upload web installer
         uses: actions/upload-artifact@v4
         with:
-          name: ElevateMC-WebSetup
-          path: elevate-local-brain/dist/ElevateMC-WebSetup.exe
+          name: DraftingDesk-WebSetup
+          path: elevate-local-brain/dist/DraftingDesk-WebSetup.exe
           if-no-files-found: error
 
       - name: Upload offline installer
         uses: actions/upload-artifact@v4
         with:
-          name: ElevateMC-Setup
-          path: elevate-local-brain/dist/ElevateMC-Setup.exe
+          name: DraftingDesk-Setup
+          path: elevate-local-brain/dist/DraftingDesk-Setup.exe
           if-no-files-found: error
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          name: Elevate MC ${{ env.VERSION }}
+          name: Drafting Desk ${{ env.VERSION }}
           draft: false
           prerelease: false
           files: |
-            elevate-local-brain/dist/ElevateMC-Windows.zip
-            elevate-local-brain/dist/ElevateMC-WebSetup.exe
-            elevate-local-brain/dist/ElevateMC-Setup.exe
+            elevate-local-brain/dist/DraftingDesk-Windows.zip
+            elevate-local-brain/dist/DraftingDesk-WebSetup.exe
+            elevate-local-brain/dist/DraftingDesk-Setup.exe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

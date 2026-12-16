@@ -22,8 +22,6 @@ vendor/
 # (`data/` alone would exclude the directory and make re-inclusion impossible.)
 data/*
 !data/readiness_schema.json
-elevate-local-brain/data/*
-!elevate-local-brain/data/readiness_schema.json
 _recovery/
 
 # Local logs and databases

@@ -1,14 +1,14 @@
 #Requires -Version 5.1
 <#
 .SYNOPSIS
-    Build the Elevate MC native Windows bundle, zip and both Inno Setup installers.
+    Build the Drafting Desk native Windows bundle, zip and both Inno Setup installers.
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 -Version 2.0.0
 #>
 [CmdletBinding()]
 param(
     [string]$Version = "2.0.0",
-    [string]$ReleaseRepo = "plattencooper6/ElevateMC-App",
+    [string]$ReleaseRepo = "example/workspace-app",
     [switch]$SkipTests,
     [switch]$SkipInstallers,
     [switch]$SkipOllama
@@ -24,7 +24,7 @@ if ($Version.StartsWith("v") -or $Version.StartsWith("V")) { $Version = $Version
 $NumericVersion = ($Version -split "-")[0]
 if (-not $NumericVersion) { throw "A version is required, for example 2.0.0" }
 
-Write-Host "Building Elevate MC $Version" -ForegroundColor Cyan
+Write-Host "Building Drafting Desk $Version" -ForegroundColor Cyan
 
 python -m pip install --upgrade pip
 if ($LASTEXITCODE -ne 0) { throw "Could not upgrade pip" }
@@ -50,26 +50,26 @@ foreach ($requiredStatic in @("index.html", "client.html", "client.js", "client.
 # override that default.
 
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue
-python -m PyInstaller packaging\elevate.spec --noconfirm --clean
+python -m PyInstaller packaging\app.spec --noconfirm --clean
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 
-if (-not (Test-Path "dist\ElevateMC\ElevateMC.exe")) {
-    throw "PyInstaller did not produce dist\ElevateMC\ElevateMC.exe"
+if (-not (Test-Path "dist\DraftingDesk\DraftingDesk.exe")) {
+    throw "PyInstaller did not produce dist\DraftingDesk\DraftingDesk.exe"
 }
 foreach ($requiredStatic in @("index.html", "client.html", "client.js", "client.css", "app.js", "styles.css")) {
-    $staticAsset = Get-ChildItem "dist\ElevateMC" -Recurse -Filter $requiredStatic -File |
+    $staticAsset = Get-ChildItem "dist\DraftingDesk" -Recurse -Filter $requiredStatic -File |
         Where-Object { $_.FullName -match "app\\static" } | Select-Object -First 1
     if (-not $staticAsset) { throw "The bundle is missing app\static\$requiredStatic" }
 }
-$readinessSchema = Get-ChildItem "dist\ElevateMC" -Recurse -Filter "readiness_schema.json" -File |
+$readinessSchema = Get-ChildItem "dist\DraftingDesk" -Recurse -Filter "readiness_schema.json" -File |
     Where-Object { $_.FullName -match "\\data\\" } | Select-Object -First 1
 if (-not $readinessSchema) { throw "The bundle is missing data\readiness_schema.json" }
-$runtimeDll = Get-ChildItem "dist\ElevateMC" -Recurse -Filter "Python.Runtime.dll" -File | Select-Object -First 1
+$runtimeDll = Get-ChildItem "dist\DraftingDesk" -Recurse -Filter "Python.Runtime.dll" -File | Select-Object -First 1
 if (-not $runtimeDll) { throw "The bundle is missing pythonnet's Python.Runtime.dll" }
-$webviewDll = Get-ChildItem "dist\ElevateMC" -Recurse -Filter "WebView2Loader.dll" -File | Select-Object -First 1
+$webviewDll = Get-ChildItem "dist\DraftingDesk" -Recurse -Filter "WebView2Loader.dll" -File | Select-Object -First 1
 if (-not $webviewDll) { throw "The bundle is missing the WebView2 loader" }
-Compress-Archive -Path "dist\ElevateMC\*" -DestinationPath "dist\ElevateMC-Windows.zip" -Force
-Write-Host "Built dist\ElevateMC-Windows.zip" -ForegroundColor Green
+Compress-Archive -Path "dist\DraftingDesk\*" -DestinationPath "dist\DraftingDesk-Windows.zip" -Force
+Write-Host "Built dist\DraftingDesk-Windows.zip" -ForegroundColor Green
 
 if ($SkipInstallers) {
     Write-Host "Skipping installers (-SkipInstallers)" -ForegroundColor Yellow
@@ -126,4 +126,4 @@ if (Test-Path $aiExe) { $offlineArgs += "/DBundledAI" }
 if ($LASTEXITCODE -ne 0) { throw "Offline installer build failed" }
 
 Write-Host "Built:" -ForegroundColor Green
-Get-ChildItem dist -Filter "ElevateMC*" | ForEach-Object { Write-Host "  $($_.FullName)" }
+Get-ChildItem dist -Filter "DraftingDesk*" | ForEach-Object { Write-Host "  $($_.FullName)" }
