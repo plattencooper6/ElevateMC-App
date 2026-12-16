@@ -1,0 +1,6 @@
+# Local app data and recovery snapshots
+# Ignore runtime/user files under data/ (database, settings, demo workspace,
+# models, engine and recovery snapshots), but keep the bundled read-only
+# readiness schema tracked so source checkouts and CI builds include it.
+data/*
+!data/readiness_schema.json

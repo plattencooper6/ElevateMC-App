@@ -1,0 +1,1132 @@
+{
+  "title": "AI Readiness Decision Register",
+  "version": "1.0",
+  "source": "AI Readiness_Decision Register.xlsx",
+  "stages": [
+    {
+      "id": "pilot",
+      "label": "Pilot",
+      "description": "Lower-risk pilot",
+      "column": "Pilot (Lower-Risk)"
+    },
+    {
+      "id": "build_at_scale",
+      "label": "Build at Scale",
+      "description": "Scale proven use cases",
+      "column": "Build at Scale"
+    },
+    {
+      "id": "wider_rollout",
+      "label": "Wider Roll-out",
+      "description": "Organisation-wide roll-out",
+      "column": "Wider Roll-out"
+    }
+  ],
+  "readiness_levels": [
+    {
+      "id": "1",
+      "name": "Sector Readiness",
+      "heading": "LEVEL 1 · SECTOR READINESS: Is there sector-wide direction, policy and guidance for using AI?",
+      "description": "Is there sector-wide direction, policy and guidance for using AI?",
+      "questions": [
+        {
+          "id": "1.1",
+          "question": "Is there sector direction on AI adoption that applies to the organisation?",
+          "options": [
+            "1 – No sector direction identified",
+            "2 – Direction emerging (statements, consultations)",
+            "3 – Published sector policy applies",
+            "4 – Policy embedded with clear mandatory requirements",
+            "5 – Mature policy, regularly updated, with sector oversight"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Low"
+        },
+        {
+          "id": "1.2",
+          "question": "Is there sector guidance on approved tools and acceptable use?",
+          "options": [
+            "1 – No guidance",
+            "2 – Informal or draft guidance",
+            "3 – Published guidance on approved tools",
+            "4 – Guidance includes use-case and data restrictions",
+            "5 – Guidance continuously updated with shared patterns"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Low"
+        },
+        {
+          "id": "1.3",
+          "question": "Are responsible AI standards referenced at sector level?",
+          "options": [
+            "1 – Standards not known or considered",
+            "2 – Standards known but not referenced",
+            "3 – Sector guidance references the standards",
+            "4 – Standards required for wider AI use",
+            "5 – Sector assurance against standards in place"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Low"
+        },
+        {
+          "id": "1.4",
+          "question": "Are procurement pathways for AI tools and services clear?",
+          "options": [
+            "1 – No pathway identified",
+            "2 – Ad hoc, case-by-case approach",
+            "3 – Defined pathway for approved vendors",
+            "4 – Panel or standing arrangements available",
+            "5 – Streamlined AI-specific procurement with templates"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Low"
+        },
+        {
+          "id": "1.5",
+          "question": "Is there cross-organisation capability, shared learning or reusable use cases?",
+          "options": [
+            "1 – No cross-organisation connection",
+            "2 – Informal networks only",
+            "3 – Community of practice and shared case studies",
+            "4 – Shared patterns and assets reused across agencies",
+            "5 – Coordinated cross-organisation AI program"
+          ],
+          "minimum_scores": {
+            "pilot": null,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Low"
+        }
+      ],
+      "short_name": "Sector"
+    },
+    {
+      "id": "2",
+      "name": "Organisation Readiness",
+      "heading": "LEVEL 2 · ORGANISATION READINESS: Are tools, licences and governance ready across the organisation?",
+      "description": "Are tools, licences and governance ready across the organisation?",
+      "questions": [
+        {
+          "id": "2.1",
+          "question": "Is AI tied to organisation strategy and priorities?",
+          "options": [
+            "1 – No link to priorities",
+            "2 – Interest, but no documented link",
+            "3 – AI referenced in strategy with priority areas",
+            "4 – AI roadmap aligned to mission and funded",
+            "5 – AI integral to core mission delivery"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Low"
+        },
+        {
+          "id": "2.2",
+          "question": "Are approved AI tools available and enabled in the organisation's environment?",
+          "options": [
+            "1 – No tools approved",
+            "2 – Tools available to limited users or on trial",
+            "3 – Approved tools enabled for defined groups",
+            "4 – Enterprise-wide availability with managed configuration",
+            "5 – Tools integrated into core platforms and workflows"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "High"
+        },
+        {
+          "id": "2.3",
+          "question": "Are licences in place for the intended users?",
+          "options": [
+            "1 – No licences",
+            "2 – Trial or limited licences",
+            "3 – Licences in place for pilot cohort",
+            "4 – Licensing plan for wider roll-out approved",
+            "5 – Enterprise licensing optimised to usage"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Medium"
+        },
+        {
+          "id": "2.4",
+          "question": "Is there organisation-wide AI policy and governance with clear accountability?",
+          "options": [
+            "1 – No AI policy or governance",
+            "2 – Interim guidance only",
+            "3 – Approved AI policy and accountable owner",
+            "4 – Governance forum oversees all AI initiatives",
+            "5 – Governance integrated with enterprise risk and audit"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Medium"
+        },
+        {
+          "id": "2.5",
+          "question": "Is funding allocated and an investment-case approach defined?",
+          "options": [
+            "1 – No funding identified",
+            "2 – Absorbed in BAU on an ad hoc basis",
+            "3 – Pilot funding confirmed with approval criteria",
+            "4 – Funding pathway for scale linked to benefits",
+            "5 – Ongoing AI investment portfolio"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Medium"
+        },
+        {
+          "id": "2.6",
+          "question": "Can current systems support AI integration?",
+          "options": [
+            "1 – Legacy systems block integration",
+            "2 – Isolated integration possible",
+            "3 – Key systems integrable via connectors or APIs",
+            "4 – Integration architecture standardised",
+            "5 – Modern platforms with seamless AI integration"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "High"
+        },
+        {
+          "id": "2.7",
+          "question": "Is organisational data accessible, connected and of known quality?",
+          "options": [
+            "1 – Data siloed; quality unknown",
+            "2 – Some sources known; quality issues common",
+            "3 – Priority sources catalogued with owners",
+            "4 – Data quality managed against standards",
+            "5 – Trusted, governed data across organisation"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Medium"
+        }
+      ],
+      "short_name": "Organisation"
+    },
+    {
+      "id": "3",
+      "name": "Team Readiness",
+      "heading": "LEVEL 3 · TEAM READINESS: Are staff and leaders ready to use the tools safely?",
+      "description": "Are staff and leaders ready to use the tools safely?",
+      "questions": [
+        {
+          "id": "3.1",
+          "question": "Do leaders sponsor AI adoption and provide a clear mandate?",
+          "options": [
+            "1 – No sponsor or mandate",
+            "2 – Interest, but no mandate",
+            "3 – Named sponsor with agreed pilot mandate",
+            "4 – Leaders actively champion and resource AI",
+            "5 – Leadership drives an AI-enabled operating model"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "High"
+        },
+        {
+          "id": "3.2",
+          "question": "Do staff have the skills and confidence to use AI tools effectively?",
+          "options": [
+            "1 – Little awareness of AI",
+            "2 – Some awareness, low confidence",
+            "3 – Pilot users have baseline skills",
+            "4 – Most staff skilled and confident",
+            "5 – Advanced skills; staff innovate with AI"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Medium"
+        },
+        {
+          "id": "3.3",
+          "question": "Do staff understand safe and responsible use (human oversight, privacy, accuracy checks)?",
+          "options": [
+            "1 – Safe use not understood",
+            "2 – Informal awareness only",
+            "3 – Guidance issued and acknowledged",
+            "4 – Safe-use practices routinely applied",
+            "5 – Safe-use culture embedded and monitored"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Medium"
+        },
+        {
+          "id": "3.4",
+          "question": "Has the team identified service pain points and candidate use cases?",
+          "options": [
+            "1 – No use cases identified",
+            "2 – Ideas raised informally",
+            "3 – Use cases documented and ranked by value and risk",
+            "4 – Use-case pipeline linked to objectives and benefits",
+            "5 – Continuous use-case discovery and improvement"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "High"
+        },
+        {
+          "id": "3.5",
+          "question": "Are current processes understood well enough to apply AI?",
+          "options": [
+            "1 – Processes undocumented",
+            "2 – Processes partially understood",
+            "3 – Target processes mapped with pain points",
+            "4 – Process metrics baselined (time, volume, quality)",
+            "5 – Processes continuously optimised with AI"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Medium"
+        },
+        {
+          "id": "3.6",
+          "question": "Does the team have internal capability (or partner support) to deliver AI solutions?",
+          "options": [
+            "1 – No delivery capability",
+            "2 – Reliant on individuals",
+            "3 – Delivery model defined (internal, partner or co-delivery)",
+            "4 – Dedicated capability with knowledge transfer",
+            "5 – Self-sufficient, reusable capability"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "High"
+        },
+        {
+          "id": "3.7",
+          "question": "Does the team have capacity to absorb change alongside current workload?",
+          "options": [
+            "1 – No capacity",
+            "2 – Limited capacity; competing priorities",
+            "3 – Time allocated for pilot participation",
+            "4 – Capacity planned for roll-out",
+            "5 – Change capacity built into operations"
+          ],
+          "minimum_scores": {
+            "pilot": 2,
+            "build_at_scale": 3,
+            "wider_rollout": 4
+          },
+          "pre_pilot_priority": "Medium"
+        }
+      ],
+      "short_name": "Team"
+    }
+  ],
+  "development_foundations": [
+    {
+      "id": "4A",
+      "name": "Governance",
+      "heading": "4A · Governance",
+      "questions": [
+        {
+          "id": "4A.1",
+          "question": "Are roles and responsibilities for AI solutions defined (owner, reviewer, approver)?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4A.2",
+          "question": "Is the level of human decision-making defined for each process?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4A.3",
+          "question": "Are escalation triggers and routing defined?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4A.4",
+          "question": "Are explainability and transparency requirements defined?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        }
+      ]
+    },
+    {
+      "id": "4B",
+      "name": "Information Management",
+      "heading": "4B · Information Management",
+      "questions": [
+        {
+          "id": "4B.1",
+          "question": "Is it defined what information AI can access, with classification and handling rules?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4B.2",
+          "question": "Is the involvement of personal information identified and controlled?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4B.3",
+          "question": "Are records requirements defined (prompts, outputs, decisions, supporting documentation)?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Yes",
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4B.4",
+          "question": "Is the data used by the solution of sufficient quality?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4B.5",
+          "question": "Is an authoritative source of truth defined for grounding AI outputs?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        }
+      ]
+    },
+    {
+      "id": "4C",
+      "name": "Risk",
+      "heading": "4C · Risk",
+      "questions": [
+        {
+          "id": "4C.1",
+          "question": "Has cyber security risk been assessed and accepted?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4C.2",
+          "question": "Has privacy risk been assessed and accepted?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4C.3",
+          "question": "Is supplier dependency understood and approved?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Yes",
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4C.4",
+          "question": "Is AI risk appetite defined and integrated with enterprise risk management?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Yes",
+          "can_be_developed_after_pilot": null
+        }
+      ]
+    },
+    {
+      "id": "4D",
+      "name": "Architecture",
+      "heading": "4D · Architecture",
+      "questions": [
+        {
+          "id": "4D.1",
+          "question": "Has the AI solution pattern been selected?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4D.2",
+          "question": "Are development, test and integration environments in place?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4D.3",
+          "question": "Is Australian hosting, processing and data persistence confirmed?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4D.4",
+          "question": "Is tenancy and data handling defined?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4D.5",
+          "question": "Is the identity and user access approach defined?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Partly",
+          "can_be_developed_after_pilot": "Yes"
+        }
+      ]
+    },
+    {
+      "id": "4E",
+      "name": "Quality Assurance",
+      "heading": "4E · Quality Assurance",
+      "questions": [
+        {
+          "id": "4E.1",
+          "question": "Is an output review approach defined?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Yes",
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4E.2",
+          "question": "Is the solution tested before release?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Yes",
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4E.3",
+          "question": "Is evidence captured and reviewed (usage, feedback, incidents, outputs)?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4E.4",
+          "question": "Are benefits and success criteria defined and measured?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        }
+      ]
+    },
+    {
+      "id": "4F",
+      "name": "Change Management",
+      "heading": "4F · Change Management",
+      "questions": [
+        {
+          "id": "4F.1",
+          "question": "Have pilot operational impacts been assessed (people, process, technology, service delivery, governance)?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4F.2",
+          "question": "Have wider roll-out impacts been assessed?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Partly",
+          "can_be_developed_after_pilot": "Yes"
+        },
+        {
+          "id": "4F.3",
+          "question": "Is a change and stakeholder engagement approach in place?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Partly",
+          "can_be_developed_after_pilot": "Yes"
+        },
+        {
+          "id": "4F.4",
+          "question": "Is a training approach in place for pilot users?",
+          "required_before_pilot": "Yes",
+          "can_be_developed_during_pilot": null,
+          "can_be_developed_after_pilot": null
+        },
+        {
+          "id": "4F.5",
+          "question": "Is a training approach in place for wider roll-out?",
+          "required_before_pilot": "Partly",
+          "can_be_developed_during_pilot": "Partly",
+          "can_be_developed_after_pilot": "Yes"
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "readiness_questions": 19,
+    "development_questions": 27,
+    "readiness_levels": 3,
+    "development_foundations": 6
+  },
+  "readiness_questions": [
+    {
+      "id": "1.1",
+      "question": "Is there sector direction on AI adoption that applies to the organisation?",
+      "options": [
+        "1 – No sector direction identified",
+        "2 – Direction emerging (statements, consultations)",
+        "3 – Published sector policy applies",
+        "4 – Policy embedded with clear mandatory requirements",
+        "5 – Mature policy, regularly updated, with sector oversight"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Low"
+    },
+    {
+      "id": "1.2",
+      "question": "Is there sector guidance on approved tools and acceptable use?",
+      "options": [
+        "1 – No guidance",
+        "2 – Informal or draft guidance",
+        "3 – Published guidance on approved tools",
+        "4 – Guidance includes use-case and data restrictions",
+        "5 – Guidance continuously updated with shared patterns"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Low"
+    },
+    {
+      "id": "1.3",
+      "question": "Are responsible AI standards referenced at sector level?",
+      "options": [
+        "1 – Standards not known or considered",
+        "2 – Standards known but not referenced",
+        "3 – Sector guidance references the standards",
+        "4 – Standards required for wider AI use",
+        "5 – Sector assurance against standards in place"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Low"
+    },
+    {
+      "id": "1.4",
+      "question": "Are procurement pathways for AI tools and services clear?",
+      "options": [
+        "1 – No pathway identified",
+        "2 – Ad hoc, case-by-case approach",
+        "3 – Defined pathway for approved vendors",
+        "4 – Panel or standing arrangements available",
+        "5 – Streamlined AI-specific procurement with templates"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Low"
+    },
+    {
+      "id": "1.5",
+      "question": "Is there cross-organisation capability, shared learning or reusable use cases?",
+      "options": [
+        "1 – No cross-organisation connection",
+        "2 – Informal networks only",
+        "3 – Community of practice and shared case studies",
+        "4 – Shared patterns and assets reused across agencies",
+        "5 – Coordinated cross-organisation AI program"
+      ],
+      "minimum_scores": {
+        "pilot": null,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Low"
+    },
+    {
+      "id": "2.1",
+      "question": "Is AI tied to organisation strategy and priorities?",
+      "options": [
+        "1 – No link to priorities",
+        "2 – Interest, but no documented link",
+        "3 – AI referenced in strategy with priority areas",
+        "4 – AI roadmap aligned to mission and funded",
+        "5 – AI integral to core mission delivery"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Low"
+    },
+    {
+      "id": "2.2",
+      "question": "Are approved AI tools available and enabled in the organisation's environment?",
+      "options": [
+        "1 – No tools approved",
+        "2 – Tools available to limited users or on trial",
+        "3 – Approved tools enabled for defined groups",
+        "4 – Enterprise-wide availability with managed configuration",
+        "5 – Tools integrated into core platforms and workflows"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "High"
+    },
+    {
+      "id": "2.3",
+      "question": "Are licences in place for the intended users?",
+      "options": [
+        "1 – No licences",
+        "2 – Trial or limited licences",
+        "3 – Licences in place for pilot cohort",
+        "4 – Licensing plan for wider roll-out approved",
+        "5 – Enterprise licensing optimised to usage"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Medium"
+    },
+    {
+      "id": "2.4",
+      "question": "Is there organisation-wide AI policy and governance with clear accountability?",
+      "options": [
+        "1 – No AI policy or governance",
+        "2 – Interim guidance only",
+        "3 – Approved AI policy and accountable owner",
+        "4 – Governance forum oversees all AI initiatives",
+        "5 – Governance integrated with enterprise risk and audit"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Medium"
+    },
+    {
+      "id": "2.5",
+      "question": "Is funding allocated and an investment-case approach defined?",
+      "options": [
+        "1 – No funding identified",
+        "2 – Absorbed in BAU on an ad hoc basis",
+        "3 – Pilot funding confirmed with approval criteria",
+        "4 – Funding pathway for scale linked to benefits",
+        "5 – Ongoing AI investment portfolio"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Medium"
+    },
+    {
+      "id": "2.6",
+      "question": "Can current systems support AI integration?",
+      "options": [
+        "1 – Legacy systems block integration",
+        "2 – Isolated integration possible",
+        "3 – Key systems integrable via connectors or APIs",
+        "4 – Integration architecture standardised",
+        "5 – Modern platforms with seamless AI integration"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "High"
+    },
+    {
+      "id": "2.7",
+      "question": "Is organisational data accessible, connected and of known quality?",
+      "options": [
+        "1 – Data siloed; quality unknown",
+        "2 – Some sources known; quality issues common",
+        "3 – Priority sources catalogued with owners",
+        "4 – Data quality managed against standards",
+        "5 – Trusted, governed data across organisation"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Medium"
+    },
+    {
+      "id": "3.1",
+      "question": "Do leaders sponsor AI adoption and provide a clear mandate?",
+      "options": [
+        "1 – No sponsor or mandate",
+        "2 – Interest, but no mandate",
+        "3 – Named sponsor with agreed pilot mandate",
+        "4 – Leaders actively champion and resource AI",
+        "5 – Leadership drives an AI-enabled operating model"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "High"
+    },
+    {
+      "id": "3.2",
+      "question": "Do staff have the skills and confidence to use AI tools effectively?",
+      "options": [
+        "1 – Little awareness of AI",
+        "2 – Some awareness, low confidence",
+        "3 – Pilot users have baseline skills",
+        "4 – Most staff skilled and confident",
+        "5 – Advanced skills; staff innovate with AI"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Medium"
+    },
+    {
+      "id": "3.3",
+      "question": "Do staff understand safe and responsible use (human oversight, privacy, accuracy checks)?",
+      "options": [
+        "1 – Safe use not understood",
+        "2 – Informal awareness only",
+        "3 – Guidance issued and acknowledged",
+        "4 – Safe-use practices routinely applied",
+        "5 – Safe-use culture embedded and monitored"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Medium"
+    },
+    {
+      "id": "3.4",
+      "question": "Has the team identified service pain points and candidate use cases?",
+      "options": [
+        "1 – No use cases identified",
+        "2 – Ideas raised informally",
+        "3 – Use cases documented and ranked by value and risk",
+        "4 – Use-case pipeline linked to objectives and benefits",
+        "5 – Continuous use-case discovery and improvement"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "High"
+    },
+    {
+      "id": "3.5",
+      "question": "Are current processes understood well enough to apply AI?",
+      "options": [
+        "1 – Processes undocumented",
+        "2 – Processes partially understood",
+        "3 – Target processes mapped with pain points",
+        "4 – Process metrics baselined (time, volume, quality)",
+        "5 – Processes continuously optimised with AI"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Medium"
+    },
+    {
+      "id": "3.6",
+      "question": "Does the team have internal capability (or partner support) to deliver AI solutions?",
+      "options": [
+        "1 – No delivery capability",
+        "2 – Reliant on individuals",
+        "3 – Delivery model defined (internal, partner or co-delivery)",
+        "4 – Dedicated capability with knowledge transfer",
+        "5 – Self-sufficient, reusable capability"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "High"
+    },
+    {
+      "id": "3.7",
+      "question": "Does the team have capacity to absorb change alongside current workload?",
+      "options": [
+        "1 – No capacity",
+        "2 – Limited capacity; competing priorities",
+        "3 – Time allocated for pilot participation",
+        "4 – Capacity planned for roll-out",
+        "5 – Change capacity built into operations"
+      ],
+      "minimum_scores": {
+        "pilot": 2,
+        "build_at_scale": 3,
+        "wider_rollout": 4
+      },
+      "pre_pilot_priority": "Medium"
+    }
+  ],
+  "development_questions": [
+    {
+      "id": "4A.1",
+      "question": "Are roles and responsibilities for AI solutions defined (owner, reviewer, approver)?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4A.2",
+      "question": "Is the level of human decision-making defined for each process?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4A.3",
+      "question": "Are escalation triggers and routing defined?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4A.4",
+      "question": "Are explainability and transparency requirements defined?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4B.1",
+      "question": "Is it defined what information AI can access, with classification and handling rules?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4B.2",
+      "question": "Is the involvement of personal information identified and controlled?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4B.3",
+      "question": "Are records requirements defined (prompts, outputs, decisions, supporting documentation)?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Yes",
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4B.4",
+      "question": "Is the data used by the solution of sufficient quality?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4B.5",
+      "question": "Is an authoritative source of truth defined for grounding AI outputs?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4C.1",
+      "question": "Has cyber security risk been assessed and accepted?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4C.2",
+      "question": "Has privacy risk been assessed and accepted?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4C.3",
+      "question": "Is supplier dependency understood and approved?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Yes",
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4C.4",
+      "question": "Is AI risk appetite defined and integrated with enterprise risk management?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Yes",
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4D.1",
+      "question": "Has the AI solution pattern been selected?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4D.2",
+      "question": "Are development, test and integration environments in place?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4D.3",
+      "question": "Is Australian hosting, processing and data persistence confirmed?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4D.4",
+      "question": "Is tenancy and data handling defined?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4D.5",
+      "question": "Is the identity and user access approach defined?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Partly",
+      "can_be_developed_after_pilot": "Yes"
+    },
+    {
+      "id": "4E.1",
+      "question": "Is an output review approach defined?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Yes",
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4E.2",
+      "question": "Is the solution tested before release?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Yes",
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4E.3",
+      "question": "Is evidence captured and reviewed (usage, feedback, incidents, outputs)?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4E.4",
+      "question": "Are benefits and success criteria defined and measured?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4F.1",
+      "question": "Have pilot operational impacts been assessed (people, process, technology, service delivery, governance)?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4F.2",
+      "question": "Have wider roll-out impacts been assessed?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Partly",
+      "can_be_developed_after_pilot": "Yes"
+    },
+    {
+      "id": "4F.3",
+      "question": "Is a change and stakeholder engagement approach in place?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Partly",
+      "can_be_developed_after_pilot": "Yes"
+    },
+    {
+      "id": "4F.4",
+      "question": "Is a training approach in place for pilot users?",
+      "required_before_pilot": "Yes",
+      "can_be_developed_during_pilot": null,
+      "can_be_developed_after_pilot": null
+    },
+    {
+      "id": "4F.5",
+      "question": "Is a training approach in place for wider roll-out?",
+      "required_before_pilot": "Partly",
+      "can_be_developed_during_pilot": "Partly",
+      "can_be_developed_after_pilot": "Yes"
+    }
+  ]
+}

@@ -11,6 +11,9 @@ from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 ROOT = Path(SPECPATH).resolve().parent
 
+# Bundle the whole static directory recursively (index.html, client.html,
+# client.js, client.css, app.js, styles.css) and the read-only readiness
+# schema under "data/" so it resolves next to the frozen resources at runtime.
 datas = [
     (str(ROOT / "app" / "static"), "app/static"),
     (str(ROOT / "assets"), "assets"),

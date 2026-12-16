@@ -51,6 +51,9 @@ Name: "installai"; Description: "Set up Local AI Engine"; GroupDescription: "Loc
 [Files]
 ; The app zip is downloaded at the Ready step, then extracted as part of the
 ; normal installation step so extraction errors terminate Setup cleanly.
+; The zip holds the whole PyInstaller bundle, including app\static\client.html/.js/.css
+; and data\readiness_schema.json. First-run Local AI defaults to gemma3:1b
+; (app\config.py); not overridden here.
 Source: "{tmp}\ElevateMC-Windows.zip"; DestDir: "{app}"; Flags: external extractarchive recursesubdirs createallsubdirs ignoreversion
 ; The optional portable engine is downloaded and extracted by Setup itself,
 ; behind the normal install progress bar, with no helper process or console.

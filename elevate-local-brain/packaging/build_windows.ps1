@@ -35,6 +35,20 @@ if (-not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw "Tests failed" }
 }
 
+# Fail fast if the tracked bundled assets are missing from a fresh checkout
+# (data/readiness_schema.json is tracked in Git; other data/ files are not).
+if (-not (Test-Path "data\readiness_schema.json")) {
+    throw "Missing data\readiness_schema.json - it must be tracked in Git and present for the Windows bundle"
+}
+foreach ($requiredStatic in @("index.html", "client.html", "client.js", "client.css")) {
+    if (-not (Test-Path "app\static\$requiredStatic")) {
+        throw "Missing app\static\$requiredStatic - it must be present for the Windows bundle"
+    }
+}
+# First-run Local AI defaults to gemma3:1b in app\config.py (DEFAULT_SETTINGS /
+# DEFAULT_MODEL = FAST_MODEL); the packaging scripts intentionally do not
+# override that default.
+
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue
 python -m PyInstaller packaging\elevate.spec --noconfirm --clean
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
@@ -42,9 +56,14 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed" }
 if (-not (Test-Path "dist\ElevateMC\ElevateMC.exe")) {
     throw "PyInstaller did not produce dist\ElevateMC\ElevateMC.exe"
 }
-$staticIndex = Get-ChildItem "dist\ElevateMC" -Recurse -Filter "index.html" -File |
-    Where-Object { $_.FullName -match "app\\static" } | Select-Object -First 1
-if (-not $staticIndex) { throw "The bundle is missing app\static\index.html" }
+foreach ($requiredStatic in @("index.html", "client.html", "client.js", "client.css", "app.js", "styles.css")) {
+    $staticAsset = Get-ChildItem "dist\ElevateMC" -Recurse -Filter $requiredStatic -File |
+        Where-Object { $_.FullName -match "app\\static" } | Select-Object -First 1
+    if (-not $staticAsset) { throw "The bundle is missing app\static\$requiredStatic" }
+}
+$readinessSchema = Get-ChildItem "dist\ElevateMC" -Recurse -Filter "readiness_schema.json" -File |
+    Where-Object { $_.FullName -match "\\data\\" } | Select-Object -First 1
+if (-not $readinessSchema) { throw "The bundle is missing data\readiness_schema.json" }
 $runtimeDll = Get-ChildItem "dist\ElevateMC" -Recurse -Filter "Python.Runtime.dll" -File | Select-Object -First 1
 if (-not $runtimeDll) { throw "The bundle is missing pythonnet's Python.Runtime.dll" }
 $webviewDll = Get-ChildItem "dist\ElevateMC" -Recurse -Filter "WebView2Loader.dll" -File | Select-Object -First 1

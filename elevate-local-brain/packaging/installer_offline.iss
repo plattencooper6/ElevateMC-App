@@ -44,6 +44,9 @@ Name: "installai"; Description: "Set up Local AI Engine"; GroupDescription: "Loc
 #endif
 
 [Files]
+; The whole PyInstaller bundle is copied recursively, including
+; app\static\client.html/.js/.css and data\readiness_schema.json.
+; First-run Local AI defaults to gemma3:1b (app\config.py); not overridden here.
 Source: "..\dist\ElevateMC\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 #ifdef BundledAI
 Source: "vendor\ollama-engine\*"; DestDir: "{localappdata}\Elevate MC\engine"; Flags: ignoreversion recursesubdirs createallsubdirs; Tasks: installai

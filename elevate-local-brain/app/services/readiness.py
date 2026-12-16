@@ -10,6 +10,7 @@ import json
 import re
 import secrets
 import sqlite3
+import sys
 from pathlib import Path
 
 from openpyxl import Workbook
@@ -54,8 +55,21 @@ _schema_cache: dict | None = None
 
 
 # ------------------------------------------------------------------ schema
+def _repo_schema_path() -> Path:
+    """The tracked schema in a source checkout: ``<repo>/data/readiness_schema.json``."""
+    return Path(__file__).resolve().parents[2] / "data" / "readiness_schema.json"
+
+
 def schema_path() -> Path:
-    """Resolve the bundled readiness schema in source and PyInstaller builds."""
+    """Resolve the bundled readiness schema in source and PyInstaller builds.
+
+    Inside a PyInstaller bundle (``sys._MEIPASS`` set) the schema bundled by
+    ``packaging/elevate.spec`` under ``data/`` is authoritative. Otherwise
+    fall back cleanly to the repo's tracked ``data/readiness_schema.json``.
+    """
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        return Path(bundle) / "data" / "readiness_schema.json"
     return config.resource_path("data/readiness_schema.json")
 
 
@@ -64,6 +78,12 @@ def load_schema(force: bool = False) -> dict:
     global _schema_cache
     if _schema_cache is None or force:
         path = schema_path()
+        if not path.is_file():
+            # Bundled copy missing (e.g. a stale _MEIPASS): fall back cleanly
+            # to the tracked repo copy before failing.
+            repo_path = _repo_schema_path()
+            if repo_path.is_file():
+                path = repo_path
         with open(path, "r", encoding="utf-8") as fh:
             _schema_cache = json.load(fh)
     return _schema_cache
